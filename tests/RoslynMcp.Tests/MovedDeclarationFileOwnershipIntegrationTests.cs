@@ -109,7 +109,10 @@ public sealed class MovedDeclarationFileOwnershipIntegrationTests : IsolatedWork
     public async Task Native_Move_Preserves_File_And_Declaration_Roles(
         string route, string shape, bool selectedFirst, bool explicitNullable, string language, string selection, string tail)
     {
-        await using var workspace = CreateIsolatedSampleLibrarySolutionCopy();
+        // Keep one full-solution case per route to check bystander project options through reload.
+        await using var workspace = tail == "local-policy" && selectedFirst
+            ? CreateIsolatedWorkspaceCopy()
+            : CreateIsolatedSampleLibrarySolutionCopy();
         AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
         var targetProjectPath = workspace.GetPath("Contracts", "Contracts.csproj");
         SetPolicy(targetProjectPath, language, language is "7.3" or "9.0" ? "disable" : "enable");
