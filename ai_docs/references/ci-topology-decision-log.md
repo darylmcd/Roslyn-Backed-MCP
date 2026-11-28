@@ -21,7 +21,7 @@ Newest first. Each entry is a snapshot at its date; none describes current state
 
 | Evidence | Result |
 |---|---|
-| Cohort | Seven complete green first-attempt code pull requests from November 27; 77 validation legs and TRX files, 6 Windows + 5 Linux per run |
+| Cohort | Seven complete green first-attempt code pull request runs from November 27; 77 validation legs and TRX files, 6 Windows + 5 Linux per run |
 | Run IDs | 46008601083, 46012096083, 46020433193, 46021537676, 46026312129, 46029773969, 46033891900 |
 | Windows median per-run slowest leg minus mean leg | 171.50 s |
 | Windows mean gap to a perfectly balanced floor | 241.83 s |
