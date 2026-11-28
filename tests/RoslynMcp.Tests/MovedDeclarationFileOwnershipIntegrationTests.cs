@@ -29,7 +29,7 @@ public sealed class MovedDeclarationFileOwnershipIntegrationTests : IsolatedWork
     [DataRow("new-file")]
     public async Task MovePreview_RefusesNestedTypesWithoutChangingTheirContainer(string route)
     {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
+        await using var workspace = CreateIsolatedSampleLibrarySolutionCopy();
         AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
         var sourcePath = workspace.GetPath("SampleLib", "Container.cs");
         var targetPath = route == "cross-project"
@@ -109,7 +109,7 @@ public sealed class MovedDeclarationFileOwnershipIntegrationTests : IsolatedWork
     public async Task Native_Move_Preserves_File_And_Declaration_Roles(
         string route, string shape, bool selectedFirst, bool explicitNullable, string language, string selection, string tail)
     {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
+        await using var workspace = CreateIsolatedSampleLibrarySolutionCopy();
         AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
         var targetProjectPath = workspace.GetPath("Contracts", "Contracts.csproj");
         SetPolicy(targetProjectPath, language, language is "7.3" or "9.0" ? "disable" : "enable");
