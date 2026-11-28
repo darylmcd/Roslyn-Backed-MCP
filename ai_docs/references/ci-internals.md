@@ -54,7 +54,7 @@ Runtime semantics (hosted `verify-release.ps1` selects the profile by matrix run
 | Class absent, or static case weight changed | Static weight times the image's mean seconds per static case (fallback) |
 | Missing image, malformed profile, fewer than `MinimumSamples` (5) source runs, no matching current classes | Fails closed |
 
-Fallback classes mis-weight a leg until five sampled runs carry the class unchanged. The current fallback list and its measured error are time-bound: see row `ci-windows-six-shard-rebalance-remeasure`, not this file.
+Fallback classes mis-weight a leg until five sampled runs carry the class unchanged. For dated fallback evidence, see the [2026-11-28 remeasurement](ci-topology-decision-log.md#2026-11-28-windows-shard-balance-remeasurement).
 
 Re-check trigger: re-run the collector when the shard count changes, when non-test work moves between legs, or when a hosted image's achievable gain exceeds its single-leg noise band across at least five complete green runs. Never calibrate from a single sample or feed a local Windows profile into the `windows-latest` profile.
 

@@ -8,13 +8,28 @@ Newest first. Each entry is a snapshot at its date; none describes current state
 
 | Date | Decision | Open follow-up row |
 |---|---|---|
-| 2026-11-20 | Duration profile regenerated from five 6 + 5 runs (19 unprofiled classes, including the largest, were on the static fallback) | `ci-windows-six-shard-rebalance-remeasure` (post-merge re-measure still open) |
+| 2026-11-28 | Retain six Windows shards and hosted duration weights after remeasurement | none |
+| 2026-11-20 | Duration profile regenerated from five 6 + 5 runs (19 unprofiled classes, including the largest, were on the static fallback) | [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement) |
 | 2026-11-17 | Policy-docs route runs one leg with docs-tier consumer classes only | none |
-| 2026-11-17 | Code route runs 6 Windows + 5 Linux shards | `ci-windows-six-shard-rebalance-remeasure`, `ci-linux-calibration-sibling-wait-coupling`, `ci-restore-linux-leg-timeout-30-after-rebalance` |
+| 2026-11-17 | Code route runs 6 Windows + 5 Linux shards | [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement), `ci-linux-calibration-sibling-wait-coupling`, `ci-restore-linux-leg-timeout-30-after-rebalance` |
 | 2026-11-08 | Linux shards 3 to 4 (legs hit the 30-minute cap) | closed by the entry above |
 | 2026-10-29 | Case-count weighting replaced by a hosted duration profile | `ci-shard-duration-profile-hosted` |
 | 2026-10-26 | Linux shards 2 to 3 | closed by the entries above |
 | 2026-08-24 | Baseline before sharding; repository-level runner retired | none |
+
+## 2026-11-28: Windows shard balance remeasurement
+
+| Evidence | Result |
+|---|---|
+| Cohort | Seven complete green first-attempt code pull request runs from November 27; 77 validation legs and TRX files, 6 Windows + 5 Linux per run |
+| Run IDs | 46008601083, 46012096083, 46020433193, 46021537676, 46026312129, 46029773969, 46033891900 |
+| Windows median per-run slowest leg minus mean leg | 171.50 s |
+| Windows mean gap to a perfectly balanced floor | 241.83 s |
+| Windows collector single-leg noise band | 271.25 s |
+| Decision | Retain six Windows and five Linux shards and the current hosted duration weighting. The observed median gap is within the noise band. |
+| Separate follow-up | `ci-shard-duration-profile-hosted` remains open for comparison against its recorded topology and image. |
+
+The ideal floor is arithmetic and does not predict an achievable wall-clock gain. The collector's case-duration spread varied more within the same Windows leg across runs (up to 1.76×) than between leg means (1.23×).
 
 ## 2026-11-20: duration profile regenerated on the 6 + 5 topology
 
@@ -41,7 +56,7 @@ Why regenerate although both images report "no material skew":
 - Planner replay (Windows, 6 shards, greedy as in `eng/get-test-shard-plan.ps1`, committed profile plus static fallback, scored with the new measured weights): slowest shard / mean shard 1.32x. Observed critical path / balanced floor in the five runs: 1.25x. The predicted and observed skew agree, so most of the Windows skew is partition error from the stale profile, not runner noise alone. Linux replay omits the per-run build-time scaling and is not comparable (observed 1.11x).
 - A replay with the new weights balances perfectly by construction (in-sample); it bounds the gain, it does not predict it.
 
-Limits: the collector's own verdict is that summed TRX case duration is not a partition signal here (same-leg swing 1.57-1.91x meets or exceeds the between-leg spread) and the Windows gain exceeds the noise band by 0.4 s. A wall-clock improvement is therefore not established by this entry. The post-merge re-measure (row `ci-windows-six-shard-rebalance-remeasure`, acceptance 3) decides it.
+Limits: the collector's own verdict is that summed TRX case duration is not a partition signal here (same-leg swing 1.57-1.91x meets or exceeds the between-leg spread) and the Windows gain exceeds the noise band by 0.4 s. A wall-clock improvement is therefore not established by this entry. The [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement) records the later evidence.
 
 ## 2026-11-17: policy-docs route runs docs-tier consumer classes only
 
@@ -90,7 +105,7 @@ First run of the new topology, run 44176184128 (head a6ac242a, first attempt, gr
 
 - Linux met its estimate. Windows did not: the slowest leg took 1413 s, legs were unequal, and the cause of the long `windows-hosted-3-of-6` and `-6-of-6` legs is unidentified.
 - Against the prior 27.6-minute slowest-leg median the run is about 4 minutes faster; one run, Windows single-leg noise band about 205 s, so the gain is not established.
-- Part of the Windows spread plausibly comes from the profile hole (`ci-internals.md` § Duration-profile refresh). Re-measurement: `ci-windows-six-shard-rebalance-remeasure`.
+- Part of the Windows spread plausibly comes from the profile hole (`ci-internals.md` § Duration-profile refresh). See the [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement).
 - Run 44182325844 (head 49e7e206, attempt 1): one degraded Linux runner delayed its calibration build; the other four Linux legs failed in `Resolve Linux shard build times` after 3 min 1 s; a rerun of failed jobs recovered it. Tracked: `ci-linux-calibration-sibling-wait-coupling`.
 
 Re-check collector run over the five most recent complete green first-attempt code runs on the superseded 4 + 4 topology (40 leg observations; runs 43762219005, 43765191714, 43774416634, 44121901489, 44128243501):
