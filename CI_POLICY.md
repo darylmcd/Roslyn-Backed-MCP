@@ -124,7 +124,7 @@ Standing decision (history: decision log). Hosted shard weighting is the per-ima
 | Hand edits | Never. Regenerate by the refresh checklist (`ci-internals.md` § Duration-profile refresh) after material test-class or hosted-image changes |
 | Invalid profile | Missing image, malformed profile, fewer than five source runs, or no matching current classes fails closed; never reuse an invalid profile silently |
 | Re-check trigger | The shard count changes, non-test work moves between legs, or a hosted image's achievable gain exceeds its single-leg noise band across at least five complete green runs |
-| Fallback weighting | A class absent from the profile or with a changed static weight is weighted by static cases times the image's mean seconds per case, so it can mis-weight a leg until the next refresh (current gap: `ci-windows-six-shard-rebalance-remeasure`) |
+| Fallback weighting | A class absent from the profile or with a changed static weight is weighted by static cases times the image's mean seconds per case, so it can mis-weight a leg until the next refresh (see the [2026-11-28 remeasurement](ai_docs/references/ci-topology-decision-log.md#2026-11-28-windows-shard-balance-remeasurement)) |
 
 ### Linux runner capacity
 
