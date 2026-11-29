@@ -24,7 +24,7 @@ Raw audits use `<timestamp>_<repo-id>_mcp-server-audit.md` (no lock-mode segment
 ## Intake rule
 
 - Keep raw audit files immutable once written.
-- **Standard path:** invoke the [`/backlog-intake`](../../.claude/skills/backlog-intake/SKILL.md) skill from the Roslyn-Backed-MCP root. It runs `eng/stage-review-inbox.ps1` to pull the latest `*_mcp-server-audit.md` / `*_experimental-promotion.md` / `*_roslyn-mcp-retro.md` per repo-id from sibling folders under the same parent directory (e.g. `D:\*`) and from this repo's own audit folders, stages them into `review-inbox/`, then extracts / dedupes / ranks / splits and commits new rows into `ai_docs/backlog.md`.
+- **Standard path:** invoke the [`/backlog-intake`](../../.claude/skills/backlog-intake/SKILL.md) skill from the Roslyn-Backed-MCP root. It runs `eng/stage-review-inbox.ps1` to pull the latest artifacts per recognized shape and repo-id from sibling folders under the same parent directory (e.g. `D:\*`) and from this repo's own audit folders, stages them into `review-inbox/`, then extracts / dedupes / ranks / splits and commits new rows into `ai_docs/backlog.md`.
 - Staging only (no triage): `./eng/stage-review-inbox.ps1` (add `-DryRun` to preview; siblings are moved and this repo's own reports are copied by default, so the canonical `ai_docs/audit-reports/` source stays populated; see the staging table in `../procedures/deep-review-backlog-intake.md#staging-semantics`).
 
 ## Static files and patterns

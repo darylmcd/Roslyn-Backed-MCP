@@ -48,7 +48,7 @@ test-release: prepare-test-fixtures
 verify-docs:
     pwsh -NoProfile -File ./eng/verify-ai-docs.ps1
 
-# Check version-string drift across all seven version files
+# Check version-source parity with eng/verify-version-drift.ps1
 verify-version-drift:
     pwsh -NoProfile -File ./eng/verify-version-drift.ps1
 

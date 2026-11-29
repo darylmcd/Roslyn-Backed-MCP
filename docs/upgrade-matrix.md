@@ -1,6 +1,6 @@
 # Upgrade matrix
 
-This document maps **upgrade axes** for Roslyn-Backed MCP: what moves together, where it is pinned, and what to run after a change. Values below reflect the repository as of **2026-08-24**; when you bump a row, refresh the “Current” cells in the same PR.
+This document maps **upgrade axes** for Roslyn-Backed MCP: what moves together, where it is pinned, and what to run after a change. Use [Directory.Packages.props](../Directory.Packages.props) for the current central package inventory. When you bump a row, refresh its “Current” cells in the same PR.
 
 Related: [Release policy](release-policy.md) (product version and gates),
 [SDK 2.x wire-compatibility decision](decisions/0003-sdk-2x-wire-compatibility.md),
