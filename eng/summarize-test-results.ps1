@@ -566,13 +566,14 @@ function Publish-CrossRunSummary {
     $lines.Add('')
     $lines.Add('### Top 15 slowest methods (cross-run median)')
     $lines.Add('')
-    $lines.Add('| Method | Rows x median per-row s = summed | Median sum |')
-    $lines.Add('| --- | --- | ---: |')
+    $lines.Add('| Method | Median rows | Median per-row s | Median per-run sum |')
+    $lines.Add('| --- | ---: | ---: | ---: |')
     foreach ($row in @($methodRows | Select-Object -First 15)) {
-        $breakdown = "$(Format-Count $row.MedianRows) x $(Format-Seconds $row.MedianPerRowSeconds) = $(Format-Seconds $row.MedianSumSeconds)"
         $lines.Add(
             "| $(ConvertTo-MarkdownCell $row.Name) | " +
-            "$breakdown | $(Format-Seconds $row.MedianSumSeconds) |")
+            "$(Format-Count $row.MedianRows) | " +
+            "$(Format-Seconds $row.MedianPerRowSeconds) | " +
+            "$(Format-Seconds $row.MedianSumSeconds) |")
     }
 
     Publish-Summary -Markdown ($lines -join [Environment]::NewLine)

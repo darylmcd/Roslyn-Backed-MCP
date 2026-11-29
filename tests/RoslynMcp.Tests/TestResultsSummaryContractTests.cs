@@ -70,14 +70,15 @@ public sealed class TestResultsSummaryContractTests
         var fixtureRoot = CreateFixtureRoot();
         try
         {
-            // Three runs, with run-1 split across two shard TRX files so within-run summation is
-            // verified before cross-run medians are computed.
+            // Three runs with skewed parameterized row durations ([1, 1, 10] in run-1) so median rows x
+            // median per-row != median sum, and SingleCase has a higher per-row median (5.0s > 1.0s) but lower
+            // median sum (5.0s < 12.0s) so sum-based ranking is exercised. run-1 splits across two shards.
             var run1Shard1 = """
                 <?xml version="1.0" encoding="utf-8"?>
                 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
                   <Results>
                     <UnitTestResult testId="p1" testName="param (1)" outcome="Passed" duration="00:00:01.0000000" />
-                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:02.0000000" />
+                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:01.0000000" />
                   </Results>
                   <TestDefinitions>
                     <UnitTest id="p1"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
@@ -89,8 +90,8 @@ public sealed class TestResultsSummaryContractTests
                 <?xml version="1.0" encoding="utf-8"?>
                 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
                   <Results>
-                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:03.0000000" />
-                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:01.0000000" />
+                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:10.0000000" />
+                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:05.0000000" />
                   </Results>
                   <TestDefinitions>
                     <UnitTest id="p3"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
@@ -102,10 +103,10 @@ public sealed class TestResultsSummaryContractTests
                 <?xml version="1.0" encoding="utf-8"?>
                 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
                   <Results>
-                    <UnitTestResult testId="p1" testName="param (1)" outcome="Passed" duration="00:00:04.0000000" />
-                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:05.0000000" />
-                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:06.0000000" />
-                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:02.0000000" />
+                    <UnitTestResult testId="p1" testName="param (1)" outcome="Passed" duration="00:00:02.0000000" />
+                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:02.0000000" />
+                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:20.0000000" />
+                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:07.0000000" />
                   </Results>
                   <TestDefinitions>
                     <UnitTest id="p1"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
@@ -120,9 +121,9 @@ public sealed class TestResultsSummaryContractTests
                 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
                   <Results>
                     <UnitTestResult testId="p1" testName="param (1)" outcome="Passed" duration="00:00:00.5000000" />
-                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:01.0000000" />
-                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:01.5000000" />
-                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:00.5000000" />
+                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:00.5000000" />
+                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:05.0000000" />
+                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:03.0000000" />
                   </Results>
                   <TestDefinitions>
                     <UnitTest id="p1"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
@@ -141,11 +142,19 @@ public sealed class TestResultsSummaryContractTests
             var result = await RunScriptAsync("-ResultsPath", fixtureRoot, "-CrossRun");
 
             AssertSucceeded(result);
-            StringAssert.Contains(result.StdOut, "| 3 | 4 | 0 | 7.0s |");
-            StringAssert.Contains(result.StdOut, "| Example.Alpha | 6.0s | 3 |");
-            StringAssert.Contains(result.StdOut, "| Example.Beta | 1.0s | 1 |");
-            StringAssert.Contains(result.StdOut, "| Example.Alpha.ParamCase | 3 x 2.0s = 6.0s | 6.0s |");
-            StringAssert.Contains(result.StdOut, "| Example.Beta.SingleCase | 1 x 1.0s = 1.0s | 1.0s |");
+            StringAssert.Contains(result.StdOut, "| 3 | 4 | 0 | 17.0s |");
+            StringAssert.Contains(result.StdOut, "| Example.Alpha | 12.0s | 3 |");
+            StringAssert.Contains(result.StdOut, "| Example.Beta | 5.0s | 1 |");
+            StringAssert.Contains(result.StdOut, "| Example.Alpha.ParamCase | 3 | 1.0s | 12.0s |");
+            StringAssert.Contains(result.StdOut, "| Example.Beta.SingleCase | 1 | 5.0s | 5.0s |");
+            Assert.IsFalse(
+                result.StdOut.Contains(" x ", StringComparison.Ordinal) ||
+                result.StdOut.Contains(" = ", StringComparison.Ordinal),
+                "Cross-run method breakdown must not render a multiplication/equality formula.");
+            Assert.IsTrue(
+                result.StdOut.IndexOf("| Example.Alpha.ParamCase |", StringComparison.Ordinal) <
+                result.StdOut.IndexOf("| Example.Beta.SingleCase |", StringComparison.Ordinal),
+                "Slowest methods must rank by median per-run sum, not median per-row.");
         }
         finally
         {
@@ -289,10 +298,12 @@ public sealed class TestResultsSummaryContractTests
             StringAssert.Contains(result.StdOut, @"| Cat\| One |");
             StringAssert.Contains(result.StdOut, @"| Example.Pipe\| Class |");
             StringAssert.Contains(result.StdOut, @"| Example.Pipe\| Class.Case\|One |");
-            foreach (var row in result.StdOut.Split('\n').Select(static l => l.Trim()).Where(static l => l.StartsWith(@"| Cat\|", StringComparison.Ordinal) || l.StartsWith(@"| Example.Pipe\|", StringComparison.Ordinal)))
+            foreach (var row in result.StdOut.Split('\n').Select(static l => l.Trim()).Where(static l => l.StartsWith(@"| Cat\|", StringComparison.Ordinal) || l.StartsWith(@"| Example.Pipe\| Class |", StringComparison.Ordinal)))
             {
-                Assert.AreEqual(4, CountMarkdownCells(row), $"Unexpected column count in row: {row}");
+                Assert.AreEqual(4, CountMarkdownCells(row), $"Unexpected column count in 3-cell row: {row}");
             }
+            var methodRow = result.StdOut.Split('\n').Select(static l => l.Trim()).Single(static l => l.StartsWith(@"| Example.Pipe\| Class.Case\|One |", StringComparison.Ordinal));
+            Assert.AreEqual(5, CountMarkdownCells(methodRow), $"Unexpected column count in method row: {methodRow}");
         }
         finally
         {
