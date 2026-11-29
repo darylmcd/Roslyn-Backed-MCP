@@ -32,10 +32,11 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task HostStorageValidator_ActualLegacyClientNarrowing_IsPreserved(bool narrow)
+    public async Task HostStorageValidator_IgnoresAdvertisedClientRoots_WithinConfiguredBoundary(bool narrow)
     {
         var root = Path.Combine(TestTempRoot.Current, "fork-client-boundary-" + Guid.NewGuid().ToString("N"));
         var retained = Path.Combine(root, ".roslynmcp", "forks", "20000101T000000000Z-first");
+        var outside = Path.Combine(TestTempRoot.Current, "fork-outside-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(retained);
         try
         {
@@ -45,9 +46,8 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
             using var context = RequestMcpServerContext.Begin(session.Server);
             var validator = provider.GetRequiredService<ForkStoragePathValidator>();
             var pool = Path.GetDirectoryName(retained)!;
-            if (narrow)
-                await Assert.ThrowsExactlyAsync<ArgumentException>(() => validator("narrow-client", pool, CancellationToken.None));
-            else Assert.AreEqual(pool, await validator("allowed-client", pool, CancellationToken.None));
+            Assert.AreEqual(pool, await validator("allowed-client", pool, CancellationToken.None));
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => validator("outside-root", outside, CancellationToken.None));
             Assert.AreEqual(1, Directory.GetDirectories(pool).Length, "Authorization has no storage effects.");
         }
         finally { TestFixtureFileSystem.DeleteDirectoryIfExists(root); }

@@ -49,14 +49,14 @@ uses `.`:
 
 An empty allowlist rejects path access. `ROSLYNMCP_PATH_VALIDATION_FAIL_OPEN=true` temporarily
 restores the former unbounded behavior only when no roots are configured; it never bypasses a
-non-empty configured boundary. Client Roots are not an authority and cannot widen configured
-access. Sibling-worktree widening requires both the server-owned
+non-empty configured boundary. Client-advertised MCP Roots are ignored; `ROSLYNMCP_SANCTIONED_ROOTS` is the sole enforced boundary. Sibling-worktree widening requires both the server-owned
 `ROSLYNMCP_ALLOW_ROOT_EXPANSION=true` setting and `expandSanctionedRoots=true` on the individual
 `workspace_load` request. Both default to false; request input alone cannot widen access, and the
 widening is limited to each configured root's immediate parent. When that parent is a drive or
 filesystem root (a repo at `D:\repo`), widening never grants the whole drive: only sibling
 directories named `<repo>-<suffix>` (for example `D:\repo-audit-x`) are reachable. See
-[ADR 0002](decisions/0002-configured-sanctioned-root-boundary.md) for the decision and migration
+[ADR 0002](decisions/0002-configured-sanctioned-root-boundary.md) and
+[ADR 0047](decisions/0047-remove-client-roots-narrowing.md) for the decision and migration
 details.
 
 `.` resolves against the server process's working directory, which your MCP client chooses; use an
@@ -144,8 +144,10 @@ you run the server inside a sandbox, container, or VM.
 - Path validation is defense in depth, not a substitute for trusting the loaded project graph.
 
 **The filesystem boundary is server-owned.** `ROSLYNMCP_SANCTIONED_ROOTS` is configured by you, the
-operator, not by the connecting client. A client's MCP Roots can only *narrow* that boundary; they
-can never widen it or act as the sole authority. This is deliberate: the control exists to constrain
+operator, and is the sole enforced filesystem boundary: client-advertised MCP Roots are ignored
+([ADR 0047](decisions/0047-remove-client-roots-narrowing.md)). If you need separate filesystem
+boundaries for multiple repositories, run one server process per trust context with its own
+`ROSLYNMCP_SANCTIONED_ROOTS`. This is deliberate: the control exists to constrain
 the **agent**, so a model that is confused or prompt-injected into reading outside your project
 cannot do so, even if it asks. Sibling-worktree widening needs two independent opt-ins, the server
 operator setting `ROSLYNMCP_ALLOW_ROOT_EXPANSION=true` *and* the request setting

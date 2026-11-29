@@ -308,8 +308,8 @@ internal static class ToolDispatch
     /// takes effect only when the operator-owned <see cref="RoslynMcp.Roslyn.Services.SecurityOptions.AllowRootExpansion"/>
     /// is set — an out-of-boundary path is refused on an expansion-loaded workspace exactly as on
     /// any other. The current request's <see cref="ModelContextProtocol.Server.McpServer"/> is
-    /// supplied from <see cref="RequestMcpServerContext"/> so legacy MCP Roots remain an
-    /// additional narrowing boundary during redemption, matching preview-time validation.
+    /// supplied from <see cref="RequestMcpServerContext"/> so redemption evaluates the same
+    /// host-bound boundary as preview-time validation.
     /// </para>
     /// </summary>
     internal static async Task RevalidateChangedPathsAsync(

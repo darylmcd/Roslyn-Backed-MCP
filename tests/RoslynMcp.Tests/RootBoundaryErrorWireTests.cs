@@ -24,14 +24,14 @@ namespace RoslynMcp.Tests;
 /// client actually receives — in both supported protocol eras (<c>2026-07-28</c> and
 /// <c>2025-11-25</c>). Pins:
 /// <list type="bullet">
-///   <item>Caller boundary denials (path outside the configured roots, or outside a narrowing root)
-///   stay <c>InvalidArgument</c> with the exact <see cref="ArgumentException"/> identity, the opaque
+///   <item>Caller boundary denials (path outside the configured roots) stay
+///   <c>InvalidArgument</c> with the exact <see cref="ArgumentException"/> identity, the opaque
 ///   redaction message and no <c>schemaHint</c>.</item>
-///   <item>An unusable request narrowing root is an <c>InvalidArgument</c> attributed to
-///   <c>narrowingRootPaths</c> with the generic, path-free message.</item>
-///   <item>Configured-root canonicalization faults and client-roots RPC failures are
-///   <c>InvalidOperation</c> with a safe, path-free message — never <c>InvalidArgument</c>.</item>
-///   <item>Cancellation of an in-flight roots request is not rewritten into a tool error.</item>
+///   <item>Configured-root canonicalization faults are <c>InvalidOperation</c> with a safe,
+///   path-free message — never <c>InvalidArgument</c>.</item>
+///   <item>Client-advertised MCP Roots are ignored in both protocol eras (never requested, never
+///   narrow or widen the configured boundary).</item>
+///   <item>Pre-cancelled validation calls propagate cancellation without turning into a tool error.</item>
 /// </list>
 /// </summary>
 [TestClass]
@@ -69,46 +69,6 @@ public sealed class RootBoundaryErrorWireTests
     [TestMethod]
     [DynamicData(nameof(ProtocolEras))]
     [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task OutsideNarrowingRoot_IsInvalidArgument_WithOpaqueRefusal(string? protocolVersion)
-    {
-        var (root, _) = CreateRoots();
-        var inside = Path.Combine(root, "file.cs");
-        var narrowing = Path.Combine(TestTempRoot.Current, "rmcp-wire-narrow-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(narrowing);
-        await using var harness = await CreateHarnessAsync(protocolVersion, [root]);
-
-        var envelope = await CallProbeAsync(
-            harness,
-            new Dictionary<string, object?> { ["path"] = inside, ["narrowingRoot"] = narrowing });
-
-        AssertEnvelope(envelope, "InvalidArgument", nameof(ArgumentException), _outsideRootMessage);
-        Assert.IsFalse(envelope.TryGetProperty("schemaHint", out _));
-        AssertNoPaths(envelope, root, narrowing);
-    }
-
-    [TestMethod]
-    [DynamicData(nameof(ProtocolEras))]
-    [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task UnusableNarrowingRoot_IsInvalidArgument_AttributedToNarrowingParameter(string? protocolVersion)
-    {
-        var (root, _) = CreateRoots();
-        await using var harness = await CreateHarnessAsync(protocolVersion, [root]);
-
-        var envelope = await CallProbeAsync(
-            harness,
-            new Dictionary<string, object?> { ["path"] = Path.Combine(root, "file.cs"), ["narrowingRoot"] = _unusableRoot });
-
-        AssertEnvelope(
-            envelope,
-            "InvalidArgument",
-            nameof(ArgumentException),
-            "Parameter 'narrowingRootPaths' is invalid. Check that all required parameters are provided and values match the expected types.");
-        AssertNoPaths(envelope, root, "unusable");
-    }
-
-    [TestMethod]
-    [DynamicData(nameof(ProtocolEras))]
-    [Timeout(30_000, CooperativeCancellation = true)]
     public async Task UnusableConfiguredRoot_IsInvalidOperation_WithSafePublicMessage(string? protocolVersion)
     {
         var (root, _) = CreateRoots();
@@ -127,32 +87,39 @@ public sealed class RootBoundaryErrorWireTests
 
     [TestMethod]
     [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task FailedClientRootsRequest_IsInvalidOperation_WithSafePublicMessage()
+    public async Task ClientRootsCapability_WithThrowingRootsHandler_IsNotCalled_AndAllowsConfiguredRoot()
     {
         var (root, _) = CreateRoots();
+        var insidePath = Path.Combine(root, "file.cs");
+        var rootsCalled = false;
         await using var harness = await CreateHarnessAsync(
             "2025-11-25",
             [root],
-            rootsHandler: (_, _) => throw new InvalidOperationException("client-private-detail:" + root));
+            rootsHandler: (_, _) =>
+            {
+                rootsCalled = true;
+                throw new InvalidOperationException("client-private-detail:" + root);
+            });
 
-        var envelope = await CallProbeAsync(harness, new Dictionary<string, object?> { ["path"] = Path.Combine(root, "file.cs") });
+        var result = await harness.Client.CallToolAsync(
+            _probeTool,
+            new Dictionary<string, object?> { ["path"] = insidePath },
+            cancellationToken: CancellationToken.None);
 
-        AssertEnvelope(
-            envelope,
-            "InvalidOperation",
-            nameof(InvalidOperationException),
-            "Path validation failed because the client roots narrowing boundary could not be obtained.");
-        AssertNoPaths(envelope, root, "client-private-detail");
+        Assert.IsFalse(result.IsError is true);
+        Assert.IsFalse(rootsCalled, "Server path validation must not call roots/list.");
+        Assert.AreEqual(ClientRootPathValidator.ResolvePath(insidePath), ((TextContentBlock)result.Content![0]).Text);
     }
 
     [TestMethod]
     [DynamicData(nameof(ProtocolEras))]
     [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task ClientRootsNarrowing_ExcludedPath_IsInvalidArgument_WithOpaqueRefusal(string? protocolVersion)
+    public async Task ClientRootsCapability_DifferentAdvertisedRoot_DoesNotNarrowConfiguredRoot(string? protocolVersion)
     {
-        var (root, _) = CreateRoots();
+        var (root, outside) = CreateRoots();
         var clientRoot = Path.Combine(TestTempRoot.Current, "rmcp-wire-client-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(clientRoot);
+        var insidePath = Path.Combine(root, "file.cs");
         await using var harness = await CreateHarnessAsync(
             protocolVersion,
             [root],
@@ -161,43 +128,79 @@ public sealed class RootBoundaryErrorWireTests
                 Roots = [new Root { Uri = new Uri(clientRoot).AbsoluteUri }],
             }));
 
-        var envelope = await CallProbeAsync(
-            harness,
-            new Dictionary<string, object?> { ["path"] = Path.Combine(root, "file.cs") });
+        var allowedResult = await harness.Client.CallToolAsync(
+            _probeTool,
+            new Dictionary<string, object?> { ["path"] = insidePath },
+            cancellationToken: CancellationToken.None);
+        Assert.IsFalse(allowedResult.IsError is true);
+        Assert.AreEqual(ClientRootPathValidator.ResolvePath(insidePath), ((TextContentBlock)allowedResult.Content![0]).Text);
 
-        AssertEnvelope(envelope, "InvalidArgument", nameof(ArgumentException), _outsideRootMessage);
-        Assert.IsFalse(envelope.TryGetProperty("schemaHint", out _));
-        AssertNoPaths(envelope, root, clientRoot);
+        var outsideEnvelope = await CallProbeAsync(
+            harness,
+            new Dictionary<string, object?> { ["path"] = outside });
+        AssertEnvelope(outsideEnvelope, "InvalidArgument", nameof(ArgumentException), _outsideRootMessage);
+        Assert.IsFalse(outsideEnvelope.TryGetProperty("schemaHint", out _));
+        AssertNoPaths(outsideEnvelope, root, outside, clientRoot);
     }
 
     [TestMethod]
     [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task CancelledInFlightClientRootsRequest_PropagatesCancellation_NotAnInvalidOperation()
+    public async Task CursorIncident_DifferentAdvertisedClientRoot_AllowsConfiguredRoot_AndStillRefusesOutsideConfiguredRoot()
+    {
+        var (configuredRoot, otherWindowFile) = CreateRoots();
+        var otherWindowRoot = Path.GetDirectoryName(otherWindowFile)!;
+        var configuredSolution = Path.Combine(configuredRoot, "Workspace.slnx");
+        await using var harness = await CreateHarnessAsync(
+            "2025-11-25",
+            [configuredRoot],
+            rootsHandler: (_, _) => ValueTask.FromResult(new ListRootsResult
+            {
+                Roots = [new Root { Uri = new Uri(otherWindowRoot).AbsoluteUri }],
+            }));
+
+        var allowedResult = await harness.Client.CallToolAsync(
+            _probeTool,
+            new Dictionary<string, object?> { ["path"] = configuredSolution },
+            cancellationToken: CancellationToken.None);
+        Assert.IsFalse(
+            allowedResult.IsError is true,
+            $"A path inside configured sanctioned roots must succeed even when the client advertises a different folder: {((TextContentBlock)allowedResult.Content![0]).Text}");
+        Assert.AreEqual(
+            ClientRootPathValidator.ResolvePath(configuredSolution),
+            ((TextContentBlock)allowedResult.Content![0]).Text);
+
+        var outsideEnvelope = await CallProbeAsync(
+            harness,
+            new Dictionary<string, object?> { ["path"] = otherWindowFile });
+        AssertEnvelope(outsideEnvelope, "InvalidArgument", nameof(ArgumentException), _outsideRootMessage);
+        AssertNoPaths(outsideEnvelope, configuredRoot, otherWindowFile);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task CancelledValidation_PropagatesCancellation_NotAnInvalidOperation()
     {
         var (root, _) = CreateRoots();
-        var requestStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rootsCalled = false;
         using var cancellation = new CancellationTokenSource();
         await using var harness = await CreateHarnessAsync(
             "2025-11-25",
             [root],
-            rootsHandler: async (_, token) =>
+            rootsHandler: (_, _) =>
             {
-                requestStarted.TrySetResult();
-                // Completes when the server's cancellation reaches this handler, which keeps the
-                // harness disposable.
-                await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
-                return new ListRootsResult { Roots = [] };
+                rootsCalled = true;
+                return ValueTask.FromResult(new ListRootsResult { Roots = [] });
             });
 
-        var validation = ClientRootPathValidator.ValidatePathAgainstRootsAsync(
-            harness.Server,
-            Path.Combine(root, "file.cs"),
-            cancellation.Token);
-        await requestStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
         await cancellation.CancelAsync();
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            ClientRootPathValidator.ValidatePathAgainstRootsAsync(
+                harness.Server,
+                Path.Combine(root, "file.cs"),
+                cancellation.Token));
 
-        var error = await Assert.ThrowsAsync<OperationCanceledException>(() => validation);
         Assert.IsNotInstanceOfType<PublicInvalidOperationException>(error);
+        Assert.IsFalse(rootsCalled);
     }
 
     private static (string Root, string Outside) CreateRoots()
@@ -274,15 +277,13 @@ public sealed class RootBoundaryErrorWireTests
     private sealed class RootBoundaryWireProbeTools
     {
         [McpServerTool(Name = _probeTool)]
-        public static async Task<string> ProbeAsync(
+        public static Task<string> ProbeAsync(
             McpServer server,
             string path,
-            string? narrowingRoot = null,
             CancellationToken cancellationToken = default) =>
-            await ClientRootPathValidator.ValidatePathAgainstRootsAsync(
+            ClientRootPathValidator.ValidatePathAgainstRootsAsync(
                 server,
                 path,
-                cancellationToken,
-                narrowingRootPaths: narrowingRoot is null ? null : [narrowingRoot]).ConfigureAwait(false);
+                cancellationToken);
     }
 }

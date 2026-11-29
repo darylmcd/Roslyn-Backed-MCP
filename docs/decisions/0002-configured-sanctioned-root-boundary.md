@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-08-13)
 - **Deciders:** repository maintainers
 - **Supersedes:** client `roots/list` as a security or discovery authority
-- **Superseded by:** nothing
+- **Superseded by:** [ADR 0047](0047-remove-client-roots-narrowing.md) (Decision 3 — client-advertised `roots/list` and request `narrowingRootPaths` narrowing removed)
 
 ## Context
 
@@ -22,9 +22,7 @@ appear to be inside an allowed root while its physical target was outside it.
    bounded query-anchored solution discovery.
 2. Empty configured roots fail closed. `PathValidationFailOpen=true` is an explicit compatibility
    escape hatch only for the empty-boundary case; it never bypasses a non-empty boundary.
-3. Client- or request-provided roots are optional narrowing input. When supplied, a path must be
-   inside both the configured boundary and the narrowing roots. They cannot widen the configured
-   boundary or become the sole authority.
+3. *(Superseded by [ADR 0047](0047-remove-client-roots-narrowing.md).)* Client- or request-provided roots are no longer consulted; `ROSLYNMCP_SANCTIONED_ROOTS` is the sole boundary. *(Originally: optional narrowing input only; could not widen the configured boundary or become sole authority.)*
 4. Paths and configured roots are canonicalized component-by-component. Every existing symlink or
    junction in the ancestor chain is resolved before comparison, including when the leaf is an
    ordinary existing file.
@@ -35,8 +33,8 @@ appear to be inside an allowed root while its physical target was outside it.
 6. One-level sibling-worktree widening requires two independent opt-ins: the server operator sets
    `ROSLYNMCP_ALLOW_ROOT_EXPANSION=true`, and the individual request sets
    `expandSanctionedRoots=true`. Request input alone cannot widen access. The effective expansion
-   widens only configured roots, never request/client narrowing roots, and never widens to a whole
-   filesystem root (a drive-root parent admits only `<root>-<suffix>` siblings; see the addendum).
+   widens configured roots and never widens to a whole filesystem root (a drive-root parent admits
+   only `<root>-<suffix>` siblings; see the addendum). *(Client/request narrowing was removed in ADR 0047.)*
 
 ## Compatibility and migration
 
@@ -60,7 +58,7 @@ explicitly, or pass `workspaceId`.
 **Positive**
 
 - The server operator, not an MCP client capability, owns filesystem authority.
-- Legacy and request-scoped root hints can only reduce access.
+- Legacy and request-scoped root hints were previously narrowed and are now ignored per [ADR 0047](0047-remove-client-roots-narrowing.md).
 - Modern clients without Roots retain deterministic, bounded discovery.
 - Linked-ancestor, link-plus-parent, and discovery-child traversal no longer escape the physical
   configured boundary or disclose out-of-bound solution candidates.

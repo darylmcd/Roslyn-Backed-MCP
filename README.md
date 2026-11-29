@@ -71,7 +71,7 @@ Stable families include workspace/session management, semantic navigation, diagn
 
 All operational settings are optional `ROSLYNMCP_*` environment variables with compiled-in defaults; the common ones are in [docs/setup.md](docs/setup.md#environment-variables) and the complete reference is [ai_docs/references/environment-variables.md](ai_docs/references/environment-variables.md). The exception is `ROSLYNMCP_SANCTIONED_ROOTS`, which you must set (see above).
 
-Loading a solution or project executes MSBuild evaluation: only load repositories you trust, or run the server in a sandbox. The filesystem boundary is server-owned; a client's MCP Roots can only narrow it. See [docs/setup.md](docs/setup.md#security-model) and [SECURITY.md](SECURITY.md) for the disclosure policy. Upgrading from 2.x? Read the [migration notes](docs/setup.md#upgrading-from-2x) first. Upgrading from 4.x? See the [5.0 contract](docs/product-contract.md#50-contract) and the `[5.0.0]` migration notes in [CHANGELOG.md](CHANGELOG.md).
+Loading a solution or project executes MSBuild evaluation: only load repositories you trust, or run the server in a sandbox. The filesystem boundary (`ROSLYNMCP_SANCTIONED_ROOTS`) is server-owned and client-advertised MCP Roots are ignored (run one server process per trust context for per-workspace isolation). See [docs/setup.md](docs/setup.md#security-model) and [SECURITY.md](SECURITY.md) for the disclosure policy. Upgrading from 2.x? Read the [migration notes](docs/setup.md#upgrading-from-2x) first. Upgrading from 4.x? See the [5.0 contract](docs/product-contract.md#50-contract) and the `[5.0.0]` migration notes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Docs
 

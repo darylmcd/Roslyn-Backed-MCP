@@ -10,10 +10,9 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// Validates requested workspace paths against the server's configured sanctioned-root boundary.
 /// </summary>
 /// <remarks>
-/// The configured boundary is always authoritative. Optional request-scoped roots can narrow that
-/// boundary for a compatibility adapter, but can never widen it or replace it. An empty configured
-/// boundary rejects access unless <see cref="SecurityOptions.PathValidationFailOpen"/> is explicitly
-/// enabled. Symlinks and junctions are resolved component-by-component before comparison.
+/// The configured boundary is always authoritative. An empty configured boundary rejects access
+/// unless <see cref="SecurityOptions.PathValidationFailOpen"/> is explicitly enabled. Symlinks and
+/// junctions are resolved component-by-component before comparison.
 /// </remarks>
 internal static class ClientRootPathValidator
 {
@@ -34,10 +33,6 @@ internal static class ClientRootPathValidator
     /// when the parent is a filesystem root (<c>D:\</c>, <c>/</c>) only siblings named
     /// <c>&lt;rootName&gt;-&lt;suffix&gt;</c> are accepted, never the whole drive.
     /// </param>
-    /// <param name="narrowingRootPaths">
-    /// Optional request-scoped roots supplied by a compatibility adapter. When present, a path must
-    /// be inside both the configured boundary and this list. The narrowing list is never widened.
-    /// </param>
     /// <returns>
     /// The boundary-canonicalized (fully link-resolved) form of <paramref name="path"/>. Callers that
     /// go on to write to the validated location MUST persist to this returned value rather than to the
@@ -47,38 +42,30 @@ internal static class ClientRootPathValidator
     /// target closes that validation-to-use window.
     /// </returns>
     /// <exception cref="ArgumentException">
-    /// Thrown when no configured boundary exists in fail-closed mode, a request narrowing root is
-    /// unusable, or the requested path falls outside the effective boundary (caller denials).
+    /// Thrown when no configured boundary exists in fail-closed mode, or the requested path falls
+    /// outside the configured boundary (caller denials).
     /// </exception>
     /// <exception cref="PublicInvalidOperationException">
-    /// Thrown for server-side faults: a configured sanctioned root that cannot be canonicalized, or a
-    /// failed client-roots request. The cause is preserved as the inner exception and never reaches
-    /// the client.
+    /// Thrown for server-side faults: a configured sanctioned root that cannot be canonicalized. The
+    /// cause is preserved as the inner exception and never reaches the client.
     /// </exception>
-    public static async Task<string> ValidatePathAgainstRootsAsync(
+    public static Task<string> ValidatePathAgainstRootsAsync(
         McpServer? server,
         string path,
         CancellationToken ct,
         ILogger? logger = null,
         SecurityOptions? securityOptions = null,
-        bool expandSanctionedRoots = false,
-        IReadOnlyList<string>? narrowingRootPaths = null)
+        bool expandSanctionedRoots = false)
     {
         ct.ThrowIfCancellationRequested();
         var options = ConfiguredRootBoundary.ResolveOptions(server, securityOptions);
-        var legacyClientRootPaths = await LegacyClientRootsNarrowingAdapter.TryGetNarrowingRootsAsync(
-            server,
-            ct,
-            logger).ConfigureAwait(false);
-        return await Task.Run(
+        return Task.Run(
             () => ValidatePath(
                 path,
                 options,
                 expandSanctionedRoots && options.AllowRootExpansion,
-                narrowingRootPaths,
-                legacyClientRootPaths,
                 logger),
-            ct).ConfigureAwait(false);
+            ct);
     }
 
     /// <summary>
@@ -88,8 +75,6 @@ internal static class ClientRootPathValidator
         string path,
         SecurityOptions options,
         bool expandSanctionedRoots,
-        IReadOnlyList<string>? narrowingRootPaths,
-        IReadOnlyList<string>? legacyClientRootPaths,
         ILogger? logger)
     {
         var configuredRoots = ConfiguredRootBoundary.GetCanonicalRoots(options);
@@ -102,45 +87,15 @@ internal static class ClientRootPathValidator
         }
 
         var canonicalPath = ResolvePath(path);
-        if (!IsPathAllowed(
+        if (!ConfiguredRootBoundary.IsPathAllowed(
                 canonicalPath,
                 configuredRoots,
-                expandSanctionedRoots,
-                narrowingRootPaths,
-                nameof(narrowingRootPaths))
-            || !IsPathAllowed(
-                canonicalPath,
-                configuredRoots,
-                expandSanctionedRoots,
-                legacyClientRootPaths,
-                nameof(path)))
+                expandSanctionedRoots))
         {
             throw CreateSanctionedRootBoundaryRefusal();
         }
 
         return canonicalPath;
-    }
-
-    private static bool IsPathAllowed(
-        string canonicalPath,
-        IReadOnlyList<string> configuredRoots,
-        bool expandSanctionedRoots,
-        IReadOnlyList<string>? narrowingRootPaths,
-        string narrowingParameterName)
-    {
-        IReadOnlyList<string>? narrowingRoots = null;
-        if (narrowingRootPaths is not null)
-        {
-            narrowingRoots = ConfiguredRootBoundary.GetCanonicalNarrowingRoots(
-                narrowingRootPaths,
-                narrowingParameterName);
-        }
-
-        return ConfiguredRootBoundary.IsPathAllowed(
-            canonicalPath,
-            configuredRoots,
-            expandSanctionedRoots,
-            narrowingRoots);
     }
 
     private static void HandleMissingConfiguration(

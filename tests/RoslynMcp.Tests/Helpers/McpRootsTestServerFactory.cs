@@ -39,8 +39,8 @@ internal static class McpRootsTestServerFactory
 
     /// <summary>
     /// Creates a connected client/server pair with an explicit server-owned root boundary.
-    /// Optional client roots advertise the deprecated compatibility capability and may only narrow
-    /// that configured boundary.
+    /// Optional client roots advertise the deprecated MCP Roots capability so tests can verify
+    /// that client-advertised roots neither narrow nor widen the configured boundary.
     /// </summary>
     public static async Task<Session> CreateWithSanctionedRootsAsync(
         IReadOnlyList<string> sanctionedRootPaths,

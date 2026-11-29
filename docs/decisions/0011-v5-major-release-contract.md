@@ -67,15 +67,15 @@ Migration: read `location.filePath`, `startLine`, `startColumn`, `endLine`, `end
 | `resources/read` of an unknown workspace | message prefix `NotFound:` | `WorkspaceNotFound:`; JSON-RPC code unchanged |
 | Unknown `projectName`; unresolvable `symbolHandle` / `metadataName` / location in `rename_preview` and `rename_apply` | `category: InvalidOperation`, `InvalidOperationException` | `category: NotFound`, `KeyNotFoundException` (internal carrier `PublicNotFoundException`); messages unchanged in substance |
 | Configured sanctioned-root canonicalization fault | `InvalidArgument` | `InvalidOperation` (`PublicInvalidOperationException`), message names `ROSLYNMCP_SANCTIONED_ROOTS`, no path |
-| Client-roots RPC failure (protocol 2025-11-25 only; under 2026-07-28 roots resolve client-side through `input_required`) | `InvalidArgument` | `InvalidOperation`, "Path validation failed because the client roots narrowing boundary could not be obtained." |
-| Unusable request narrowing root | `InvalidArgument` attributed to `options` | `InvalidArgument` attributed to `narrowingRootPaths` (client roots: `path`) |
+| *(Retired per [ADR 0047](0047-remove-client-roots-narrowing.md))* Client-roots RPC failure (formerly protocol 2025-11-25 only) | `InvalidArgument` | `InvalidOperation`, "Path validation failed because the client roots narrowing boundary could not be obtained." |
+| *(Retired per [ADR 0047](0047-remove-client-roots-narrowing.md))* Unusable request narrowing root | `InvalidArgument` attributed to `options` | `InvalidArgument` attributed to `narrowingRootPaths` (client roots: `path`) |
 | Caller boundary denial | `InvalidArgument` | unchanged: `InvalidArgument`, exact `ArgumentException`, opaque message, no path |
 
 The `reason: "WorkspaceNotFound"` field is removed in 5.0 from the tool envelope and from the `resources/read` message suffix. **Operator exemption from `docs/release-policy.md:38`, dated 2026-10-28:** it never had a deprecation window and is removed anyway because the `WorkspaceNotFound` category now carries the same information. Cost: the 4.x product contract told consumers to branch on `reason`. A malformed `symbolHandle` stays `InvalidArgument`. Symbol, file and metadata-name misses stay `NotFound`. `WorkspaceEvicted` is unchanged. Document and type not-found sites that still report `InvalidOperation` are tracked by `document-and-type-not-found-report-invalid-operation`.
 
 `ToolErrorHandler.BuildSafeArgumentMessage` is reduced to the sanctioned-root marker, the public-message marker and the generic fallback. The sniffing arms (ParamName `parametersJson`, `projectName`, `pattern` plus the regex sentinel, "Unsupported catalog diff", file-path-plus-column) are retired; `SemanticGrepService.InvalidRegexSentinel` is removed. Released messages came from public carriers and are unchanged for MCP callers.
 
-Migration: branch on `category == "WorkspaceNotFound"` (or `exceptionType`) instead of `reason`; treat `NotFound` from project or symbol parameters as "named item does not exist" and stop special-casing `InvalidOperation` for them; treat `InvalidOperation` from path-taking tools as a server configuration or client-roots transport fault, not a bad path argument.
+Migration: branch on `category == "WorkspaceNotFound"` (or `exceptionType`) instead of `reason`; treat `NotFound` from project or symbol parameters as "named item does not exist" and stop special-casing `InvalidOperation` for them; treat `InvalidOperation` from path-taking tools as a server configuration fault (configured-root canonicalization fault; client-roots RPC narrowing was retired in [ADR 0047](0047-remove-client-roots-narrowing.md)), not a bad path argument.
 
 ### 4. `server_info.update.updateAvailable` is nullable
 
