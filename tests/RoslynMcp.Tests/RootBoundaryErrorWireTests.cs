@@ -2,12 +2,16 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio;
+using RoslynMcp.Host.Stdio.Catalog;
 using RoslynMcp.Host.Stdio.Middleware;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Roslyn;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
@@ -144,36 +148,87 @@ public sealed class RootBoundaryErrorWireTests
     }
 
     [TestMethod]
-    [Timeout(30_000, CooperativeCancellation = true)]
+    [Timeout(60_000, CooperativeCancellation = true)]
     public async Task CursorIncident_DifferentAdvertisedClientRoot_AllowsConfiguredRoot_AndStillRefusesOutsideConfiguredRoot()
     {
-        var (configuredRoot, otherWindowFile) = CreateRoots();
-        var otherWindowRoot = Path.GetDirectoryName(otherWindowFile)!;
-        var configuredSolution = Path.Combine(configuredRoot, "Workspace.slnx");
-        await using var harness = await CreateHarnessAsync(
-            "2025-11-25",
-            [configuredRoot],
-            rootsHandler: (_, _) => ValueTask.FromResult(new ListRootsResult
-            {
-                Roots = [new Root { Uri = new Uri(otherWindowRoot).AbsoluteUri }],
-            }));
+        MsBuildInitializer.EnsureInitialized();
+        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        var sampleSolution = TestFixtureFileSystem.FindFixturePath(
+            repositoryRoot,
+            "SampleSolution",
+            "SampleSolution.slnx",
+            "SampleSolution.sln");
+        var (configuredRoot, configuredSolution) = TestFixtureFileSystem.CreateSampleLibrarySolutionCopy(repositoryRoot, sampleSolution);
+        var otherWindowRoot = Path.Combine(TestTempRoot.Current, "rmcp-cursor-other-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(otherWindowRoot);
+        var otherWindowSolution = Path.Combine(otherWindowRoot, "OtherWorkspace.slnx");
+        File.WriteAllText(otherWindowSolution, "<Solution />");
 
-        var allowedResult = await harness.Client.CallToolAsync(
-            _probeTool,
-            new Dictionary<string, object?> { ["path"] = configuredSolution },
-            cancellationToken: CancellationToken.None);
-        Assert.IsFalse(
-            allowedResult.IsError is true,
-            $"A path inside configured sanctioned roots must succeed even when the client advertises a different folder: {((TextContentBlock)allowedResult.Content![0]).Text}");
-        Assert.AreEqual(
-            ClientRootPathValidator.ResolvePath(configuredSolution),
-            ((TextContentBlock)allowedResult.Content![0]).Text);
+        try
+        {
+            var rootsCalled = false;
+            await using var harness = await CreateFullHostHarnessAsync(
+                "2025-11-25",
+                [configuredRoot],
+                rootsHandler: (_, _) =>
+                {
+                    rootsCalled = true;
+                    return ValueTask.FromResult(new ListRootsResult
+                    {
+                        Roots = [new Root { Uri = new Uri(otherWindowRoot).AbsoluteUri }],
+                    });
+                });
 
-        var outsideEnvelope = await CallProbeAsync(
-            harness,
-            new Dictionary<string, object?> { ["path"] = otherWindowFile });
-        AssertEnvelope(outsideEnvelope, "InvalidArgument", nameof(ArgumentException), _outsideRootMessage);
-        AssertNoPaths(outsideEnvelope, configuredRoot, otherWindowFile);
+            var loadResult = await harness.Client.CallToolAsync(
+                "workspace_load",
+                new Dictionary<string, object?>
+                {
+                    ["path"] = configuredSolution,
+                    ["prewarm"] = false,
+                    ["autoRestore"] = false,
+                },
+                cancellationToken: CancellationToken.None);
+            Assert.IsFalse(
+                loadResult.IsError is true,
+                $"workspace_load for a configured sanctioned root must succeed even when the client advertises a different folder: {((TextContentBlock)loadResult.Content![0]).Text}");
+
+            using var loadDocument = JsonDocument.Parse(loadResult.TextPayload());
+            var loaded = loadDocument.RootElement;
+            Assert.IsFalse(
+                string.IsNullOrWhiteSpace(loaded.GetProperty("workspaceId").GetString()),
+                $"workspace_load must return a non-empty workspaceId: {loaded.GetRawText()}");
+            Assert.IsTrue(
+                loaded.GetProperty("isLoaded").GetBoolean(),
+                $"workspace_load must report isLoaded=true: {loaded.GetRawText()}");
+            Assert.IsGreaterThan(
+                0,
+                loaded.GetProperty("projectCount").GetInt32(),
+                $"workspace_load must load at least one project: {loaded.GetRawText()}");
+            Assert.AreEqual(
+                ClientRootPathValidator.ResolvePath(configuredSolution),
+                ClientRootPathValidator.ResolvePath(loaded.GetProperty("loadedPath").GetString()!));
+            Assert.IsFalse(rootsCalled, "workspace_load must not call roots/list.");
+
+            var outsideResult = await harness.Client.CallToolAsync(
+                "workspace_load",
+                new Dictionary<string, object?>
+                {
+                    ["path"] = otherWindowSolution,
+                    ["prewarm"] = false,
+                    ["autoRestore"] = false,
+                },
+                cancellationToken: CancellationToken.None);
+            Assert.IsTrue(outsideResult.IsError is true, "workspace_load outside configured sanctioned roots must fail closed.");
+            var outsideEnvelope = JsonDocument.Parse(((TextContentBlock)outsideResult.Content![0]).Text).RootElement.Clone();
+            AssertEnvelope(outsideEnvelope, "InvalidArgument", nameof(ArgumentException), _outsideRootMessage);
+            Assert.IsFalse(outsideEnvelope.TryGetProperty("schemaHint", out _));
+            AssertNoPaths(outsideEnvelope, configuredRoot, otherWindowSolution, otherWindowRoot);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(configuredRoot);
+            TestFixtureFileSystem.DeleteDirectoryIfExists(otherWindowRoot);
+        }
     }
 
     [TestMethod]
@@ -241,6 +296,49 @@ public sealed class RootBoundaryErrorWireTests
         }
     }
 
+
+    private static Task<InMemoryMcpClientServerHarness> CreateFullHostHarnessAsync(
+        string? protocolVersion,
+        IReadOnlyList<string> sanctionedRoots,
+        Func<ListRootsRequestParams?, CancellationToken, ValueTask<ListRootsResult>>? rootsHandler = null)
+    {
+        var hostAssembly = typeof(HostAssemblyMarker).Assembly;
+        var services = new ServiceCollection();
+        services.AddLogging(static logging => logging.ClearProviders());
+        services.AddRoslynMcpHostServices(
+            new WorkspaceManagerOptions(),
+            new ValidationServiceOptions(),
+            new PreviewStoreOptions(),
+            new ExecutionGateOptions(),
+            new SecurityOptions { SanctionedRoots = sanctionedRoots },
+            new ScriptingServiceOptions());
+        services
+            .AddMcpServer()
+            .WithToolsFromAssembly(hostAssembly)
+            .WithResourcesFromAssembly(hostAssembly)
+            .WithPromptsFromAssembly(hostAssembly)
+            .WithRequestFilters(static filters =>
+            {
+                filters.AddListToolsFilter(StaticListResultFilter.CreateTools);
+                filters.AddCallToolFilter(StructuredCallToolFilter.Create);
+            });
+        services.AddRoslynMcpSurfaceRegistrationPolicy(ToolTierSelection.All);
+
+        var provider = services.BuildServiceProvider();
+        var serverOptions = provider.GetRequiredService<IOptions<McpServerOptions>>().Value;
+
+        return InMemoryMcpClientServerHarness.CreateAsync(
+            transportName: $"root-boundary-full-wire-{protocolVersion ?? "latest"}",
+            clientCapabilities: rootsHandler is null ? new ClientCapabilities() : new ClientCapabilities { Roots = new RootsCapability() },
+            clientHandlers: rootsHandler is null
+                ? new McpClientHandlers()
+                : new McpClientHandlers { RootsHandler = rootsHandler },
+            disposalFailureContext: "root-boundary-full-wire",
+            cancellationToken: CancellationToken.None,
+            protocolVersion: protocolVersion,
+            serverOptions: serverOptions,
+            serverServicesFactory: () => provider);
+    }
 
     private static Task<InMemoryMcpClientServerHarness> CreateHarnessAsync(
         string? protocolVersion,
