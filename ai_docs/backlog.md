@@ -261,7 +261,6 @@
 | `metadata-member-handle-aliased-identity` | Medium | — | **Distinguish metadata member handles across aliased overloads** — preserve bound parameter assembly identities during mint and replay. [type: bug] [source: collab review 2026-11-26] | M | items/metadata-member-handle-aliased-identity.md |
 | `atomic-file-replacement-access-metadata` | Medium | — | **Atomic file replace drops DACL/Unix mode** — six unguarded `AtomicFileWriter` overwrite callers inherit default temp access; audit callers, add platform access tests, preserve bytes/responses. [type: bug] [source: agent-collab 01M8ENT7T23EVF0ZTMMF2TDCCE seq 32] | M | items/atomic-file-replacement-access-metadata.md |
 | `fork-retained-alias-restore-access-denied` | Medium | — | **Make the retained-source alias test restore its fixture reliably on Windows** — identify the owner of the blocked rename and preserve the existing assertions. [type: test] [source: 2026-11-28 clean base full gate] | S | items/fork-retained-alias-restore-access-denied.md |
-| `test-heavy-class-cost-namespace-relocation` | Medium | — | **Cut the per-test cost of NamespaceRelocationTests** — profile the retained full-solution cases and reduce the dominant cost without weakening assertions. [type: test-refactor] [source: namespace-relocation-class-fixture-measurement] | S | items/test-heavy-class-cost-namespace-relocation.md |
 
 ## Low
 
@@ -612,6 +611,7 @@
 | `di-inference-lookalike-symbols` | Low | — | **Correct DI inference identity** — bind collection suppression and factory-return inference to semantic identities. [type: bug] [source: remediation DI cold plan review 2026-11-25] | S | items/di-inference-lookalike-symbols.md |
 | `workspace-metadata-add-native-clr-lookup` | Low | — | **Fix native CLR lookup during supported metadata additions** — reproduce the direct workspace integration failure without adding a metadata-edit tool. [type: bug] [source: remediation 2026-11-25] | M | items/workspace-metadata-add-native-clr-lookup.md |
 | `symbol-search-display-dedup-cross-assembly` | Low | — | **Preserve distinct same-display search symbols** — dedupe by symbol identity across projects and search passes. [type: bug] [source: remediation 2026-11-25] | S | items/symbol-search-display-dedup-cross-assembly.md |
+| `test-heavy-class-cost-namespace-relocation` | Low | — | **Cut the per-test cost of NamespaceRelocationTests** — profile the retained full-solution cases and reduce the dominant cost without weakening assertions. [type: test-refactor] [source: agent-collab 01M8HD3Q5X22W0J3QWD9H500JT seq 350] | S | items/test-heavy-class-cost-namespace-relocation.md |
 
 ## Defer
 
