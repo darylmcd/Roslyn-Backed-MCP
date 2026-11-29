@@ -166,7 +166,7 @@ public sealed class TypeExtractionTests : TypeExtractionTestBase
     }
 
     [TestMethod]
-    public async Task LegacyProtocol_ClientRoots_NarrowButNeverWidenConfiguredBoundary()
+    public async Task LegacyProtocol_ClientRoots_DoNotNarrowOrWidenConfiguredBoundary()
     {
         var configuredRoot = Path.Combine(Path.GetTempPath(), "roots-legacy-configured-" + Guid.NewGuid().ToString("N"));
         var clientRoot = Path.Combine(configuredRoot, "client-root");
@@ -198,9 +198,7 @@ public sealed class TypeExtractionTests : TypeExtractionTestBase
             cancellationToken: CancellationToken.None);
 
         Assert.AreEqual("allowed", Assert.IsInstanceOfType<TextContentBlock>(allowed.Content[0]).Text);
-        StringAssert.StartsWith(
-            Assert.IsInstanceOfType<TextContentBlock>(configuredOnly.Content[0]).Text,
-            "rejected: ");
+        Assert.AreEqual("allowed", Assert.IsInstanceOfType<TextContentBlock>(configuredOnly.Content[0]).Text);
         StringAssert.StartsWith(
             Assert.IsInstanceOfType<TextContentBlock>(clientOnly.Content[0]).Text,
             "rejected: ");

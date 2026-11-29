@@ -2,12 +2,12 @@
 
 Architecture decision records (ADRs) for breaking, compatibility, and security decisions on the public surface. Breaking changes require an ADR here plus a `CHANGELOG.md` migration note (see [release-policy.md](../release-policy.md)).
 
-Numbering runs 0001 to 0046 with 38 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
+Numbering runs 0001 to 0047 with 39 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
 
 | File | Purpose | Status |
 |------|---------|--------|
 | [0001](0001-locationdto-nested-field-migration.md) | Additive nested `Location` on `SymbolDto`/`DiagnosticDto`/`TypeUsageDto`, deprecation window, migration stages | Accepted 2026-08-06; section 2 amended by 0011 |
-| [0002](0002-configured-sanctioned-root-boundary.md) | Server-owned sanctioned-root boundary, canonical path resolution, migration from client Roots | Accepted 2026-08-13 |
+| [0002](0002-configured-sanctioned-root-boundary.md) | Server-owned sanctioned-root boundary, canonical path resolution, migration from client Roots | Accepted 2026-08-13 (Decision 3 superseded by [0047](0047-remove-client-roots-narrowing.md)) |
 | [0003](0003-sdk-2x-wire-compatibility.md) | SDK 1.4.1 to 2.1.0 lineage, dual-protocol wire contract, correction classification | Accepted 2026-08-14; correction classification amended by 0041 |
 | [0004](0004-public-command-diagnostic-path-projection.md) | Secret-safe projection of child-process diagnostic paths (Windows, UNC, POSIX) | Accepted 2026-08-22 |
 | [0005](0005-stable-profile-preview-apply-closure.md) | Stable-profile preview/apply closure, registration invariants, token redemption | Accepted 2026-08-22 |
@@ -44,3 +44,4 @@ Numbering runs 0001 to 0046 with 38 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0044](0044-native-test-filter-public-projection.md) | Remove caller filter text from public test-run responses | Accepted 2026-11-25 |
 | [0045](0045-constructed-named-type-symbol-handle.md) | Preserve exact constructed named-type identity in opaque symbol handles | Accepted 2026-11-26 |
 | [0046](0046-method-owned-constructed-type-symbol-handle.md) | Method-owned constructed type handles, exact logical-slot identity and downgrade behavior | Accepted 2026-11-26 |
+| [0047](0047-remove-client-roots-narrowing.md) | Remove client-advertised MCP Roots narrowing; `ROSLYNMCP_SANCTIONED_ROOTS` is sole boundary | Accepted 2026-11-29 |

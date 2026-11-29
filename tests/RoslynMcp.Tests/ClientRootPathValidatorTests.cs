@@ -926,7 +926,7 @@ public class ClientRootPathValidatorTests
     }
 
     [TestMethod]
-    public async Task ValidatePath_ConfiguredRoots_AreAuthoritative_AndRequestRootsOnlyNarrow()
+    public async Task ValidatePath_ConfiguredRoots_AreAuthoritative()
     {
         var configuredRoot = Path.Combine(TestTempRoot.Current, "rmcp-configured-" + Guid.NewGuid().ToString("N"));
         var configuredChild = Path.Combine(configuredRoot, "src", "file.cs");
@@ -949,16 +949,7 @@ public class ClientRootPathValidatorTests
                 server: null,
                 outsideFile,
                 CancellationToken.None,
-                securityOptions: options,
-                narrowingRootPaths: [outsideRoot]));
-
-        await Assert.ThrowsExactlyAsync<ArgumentException>(() =>
-            ClientRootPathValidator.ValidatePathAgainstRootsAsync(
-                server: null,
-                configuredChild,
-                CancellationToken.None,
-                securityOptions: options,
-                narrowingRootPaths: [Path.Combine(configuredRoot, "other")]));
+                securityOptions: options));
     }
 
     [TestMethod]

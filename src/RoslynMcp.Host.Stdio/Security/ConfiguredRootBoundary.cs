@@ -40,38 +40,8 @@ internal static class ConfiguredRootBoundary
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        return CanonicalizeRoots(
-            options.SanctionedRoots,
-            static inner => new PublicInvalidOperationException(
-                "A configured sanctioned root could not be canonicalized. Check ROSLYNMCP_SANCTIONED_ROOTS on the server.",
-                inner));
-    }
-
-    /// <summary>
-    /// Canonicalizes request-supplied narrowing roots. These come from the caller (or the client's
-    /// roots capability), so an unusable value is a caller-argument refusal attributed to
-    /// <paramref name="parameterName"/>; the detail stays path-free and the cause stays server-side.
-    /// </summary>
-    internal static IReadOnlyList<string> GetCanonicalNarrowingRoots(
-        IReadOnlyList<string> narrowingRootPaths,
-        string parameterName)
-    {
-        ArgumentNullException.ThrowIfNull(narrowingRootPaths);
-
-        return CanonicalizeRoots(
-            narrowingRootPaths,
-            inner => ArgumentErrors.Redacted(
-                parameterName,
-                "A narrowing root could not be canonicalized.",
-                inner));
-    }
-
-    private static List<string> CanonicalizeRoots(
-        IReadOnlyList<string> rootPaths,
-        Func<Exception, Exception> createFailure)
-    {
-        var roots = new List<string>(rootPaths.Count);
-        foreach (var rootPath in rootPaths)
+        var roots = new List<string>(options.SanctionedRoots.Count);
+        foreach (var rootPath in options.SanctionedRoots)
         {
             if (string.IsNullOrWhiteSpace(rootPath))
             {
@@ -86,7 +56,9 @@ internal static class ConfiguredRootBoundary
             catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException
                                        or UnauthorizedAccessException)
             {
-                throw createFailure(ex);
+                throw new PublicInvalidOperationException(
+                    "A configured sanctioned root could not be canonicalized. Check ROSLYNMCP_SANCTIONED_ROOTS on the server.",
+                    ex);
             }
 
             if (!roots.Any(root => string.Equals(root, canonicalRoot, FileSystemPathComparison)))
@@ -101,17 +73,8 @@ internal static class ConfiguredRootBoundary
     internal static bool IsPathAllowed(
         string canonicalPath,
         IReadOnlyList<string> canonicalConfiguredRoots,
-        bool expandSanctionedRoots,
-        IReadOnlyList<string>? canonicalNarrowingRoots = null)
-    {
-        if (!IsPathUnderAnyRoot(canonicalPath, canonicalConfiguredRoots, expandSanctionedRoots))
-        {
-            return false;
-        }
-
-        return canonicalNarrowingRoots is null
-               || IsPathUnderAnyRoot(canonicalPath, canonicalNarrowingRoots, expandSanctionedRoots: false);
-    }
+        bool expandSanctionedRoots) =>
+        IsPathUnderAnyRoot(canonicalPath, canonicalConfiguredRoots, expandSanctionedRoots);
 
     internal static bool IsPathUnderAnyRoot(
         string canonicalPath,

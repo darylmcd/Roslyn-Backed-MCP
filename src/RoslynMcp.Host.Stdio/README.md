@@ -154,7 +154,7 @@ Example MCP client config with overrides:
 
 - **Only load solutions you trust.** A malicious `.csproj` can execute arbitrary code with the permissions of the server process.
 - **Run in a sandbox for untrusted code.** If you need to analyze untrusted repositories, run the server inside a container, VM, or other isolation boundary.
-- Path validation is enforced against the operator-configured `ROSLYNMCP_SANCTIONED_ROOTS` boundary (client-advertised MCP Roots can only narrow it), including symlink/junction resolution — but this is defense-in-depth, not a substitute for trusting the workspace content.
+- Path validation is enforced solely against the operator-configured `ROSLYNMCP_SANCTIONED_ROOTS` boundary (client-advertised MCP Roots are ignored; run one server process per trust context for per-workspace isolation), including symlink/junction resolution — but this is defense-in-depth, not a substitute for trusting the workspace content.
 
 See [SECURITY.md](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/SECURITY.md) for the vulnerability disclosure policy.
 

@@ -91,4 +91,4 @@ The server ships as a Claude Code plugin with 32 skills and safety hooks. When m
 
 - Do not log user code or file contents to stderr at Info level — Debug only
 - Do not accept arbitrary shell command execution from MCP tool parameters
-- Validate every path against the configured sanctioned-root boundary before file I/O (client/workspace roots may only narrow it; ADR 0002)
+- Validate every path against the configured `ROSLYNMCP_SANCTIONED_ROOTS` boundary before file I/O (client-advertised MCP Roots are ignored; ADR 0002, ADR 0047)

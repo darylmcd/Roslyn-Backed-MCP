@@ -4,7 +4,7 @@ namespace RoslynMcp.Host.Stdio.Diagnostics;
 
 /// <summary>
 /// Exposes the current request's MCP server to lower host-layer dispatch helpers that must
-/// preserve connection-scoped policy, such as the legacy client-roots narrowing boundary.
+/// preserve request-scoped server context (such as host-bound <c>SecurityOptions</c>).
 /// </summary>
 internal static class RequestMcpServerContext
 {

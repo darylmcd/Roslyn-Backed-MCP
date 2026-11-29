@@ -11,7 +11,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// <summary>
 /// MCP entry points for moving a type into its own file and changing its namespace.
 /// Preview calls use the workspace gate; file moves also validate the source path
-/// against client roots. Apply calls use <see cref="ToolDispatch"/> to validate token provenance.
+/// against the configured sanctioned-root boundary. Apply calls use <see cref="ToolDispatch"/> to validate token provenance.
 /// </summary>
 [McpServerToolType]
 public static class TypeMoveTools

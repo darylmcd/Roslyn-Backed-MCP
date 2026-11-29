@@ -173,16 +173,20 @@ public sealed class PreviewApplyBoundaryRevalidationTests
     }
 
     [TestMethod]
-    public async Task ApplyByToken_ClientRootsNarrowing_IsReappliedAtRedemption()
+    public async Task ApplyByToken_IgnoresAdvertisedClientRoots_WithinConfiguredBoundary()
     {
         var testRoot = Path.Combine(TestTempRoot.Current, "rmcp-toctou-client-roots-" + Guid.NewGuid().ToString("N"));
         var configuredRoot = Path.Combine(testRoot, "configured");
         var clientRoot = Path.Combine(configuredRoot, "client");
         var configuredOnly = Path.Combine(configuredRoot, "outside-client");
+        var outsideConfigured = Path.Combine(testRoot, "outside-configured");
         Directory.CreateDirectory(clientRoot);
         Directory.CreateDirectory(configuredOnly);
+        Directory.CreateDirectory(outsideConfigured);
         var documentPath = Path.Combine(configuredOnly, "Program.cs");
+        var outsidePath = Path.Combine(outsideConfigured, "Secret.cs");
         File.WriteAllText(documentPath, "// configured-only target");
+        File.WriteAllText(outsidePath, "// outside configured target");
 
         var previousSnapshot = SecurityOptionsSnapshot.Value;
         try
@@ -193,17 +197,35 @@ public sealed class PreviewApplyBoundaryRevalidationTests
                 CancellationToken.None,
                 clientRootPaths: [clientRoot]);
             using var serverScope = RequestMcpServerContext.Begin(session.Server);
-            var (store, token) = StagePreview(documentPath);
+            var (store, allowedToken) = StagePreview(documentPath);
             var serviceCallRan = false;
 
+            var allowedResult = await ToolDispatch.ApplyByTokenAsync<FakeResultDto>(
+                new FakeGate(),
+                store,
+                allowedToken,
+                serviceCall: _ =>
+                {
+                    serviceCallRan = true;
+                    return Task.FromResult(new FakeResultDto("allowed"));
+                },
+                ct: CancellationToken.None,
+                expectedKind: PreviewKind.SymbolRename,
+                invokedRoute: "rename_apply");
+
+            Assert.IsTrue(serviceCallRan);
+            StringAssert.Contains(allowedResult, "allowed");
+
+            var (outsideStore, outsideToken) = StagePreview(outsidePath);
+            var outsideCallRan = false;
             var error = await Assert.ThrowsExactlyAsync<ArgumentException>(() =>
                 ToolDispatch.ApplyByTokenAsync<FakeResultDto>(
                     new FakeGate(),
-                    store,
-                    token,
+                    outsideStore,
+                    outsideToken,
                     serviceCall: _ =>
                     {
-                        serviceCallRan = true;
+                        outsideCallRan = true;
                         return Task.FromResult(new FakeResultDto("must-not-run"));
                     },
                     ct: CancellationToken.None,
@@ -211,7 +233,7 @@ public sealed class PreviewApplyBoundaryRevalidationTests
                     invokedRoute: "rename_apply"));
 
             StringAssert.Contains(error.Message, "outside the configured sanctioned-root boundary");
-            Assert.IsFalse(serviceCallRan);
+            Assert.IsFalse(outsideCallRan);
         }
         finally
         {
