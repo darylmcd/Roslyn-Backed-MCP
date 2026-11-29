@@ -65,6 +65,253 @@ public sealed class TestResultsSummaryContractTests
     }
 
     [TestMethod]
+    public async Task CrossRun_AggregatesPerRunMediansAndParameterizedBreakdownAsync()
+    {
+        var fixtureRoot = CreateFixtureRoot();
+        try
+        {
+            // Three runs with skewed parameterized row durations ([1, 1, 10] in run-1) so median rows x
+            // median per-row != median sum, and SingleCase has a higher per-row median (5.0s > 1.0s) but lower
+            // median sum (5.0s < 12.0s) so sum-based ranking is exercised. run-1 splits across two shards.
+            var run1Shard1 = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results>
+                    <UnitTestResult testId="p1" testName="param (1)" outcome="Passed" duration="00:00:01.0000000" />
+                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:01.0000000" />
+                  </Results>
+                  <TestDefinitions>
+                    <UnitTest id="p1"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                    <UnitTest id="p2"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                  </TestDefinitions>
+                </TestRun>
+                """;
+            var run1Shard2 = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results>
+                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:10.0000000" />
+                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:05.0000000" />
+                  </Results>
+                  <TestDefinitions>
+                    <UnitTest id="p3"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                    <UnitTest id="b1"><TestMethod className="Example.Beta" name="SingleCase" /></UnitTest>
+                  </TestDefinitions>
+                </TestRun>
+                """;
+            var run2Trx = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results>
+                    <UnitTestResult testId="p1" testName="param (1)" outcome="Passed" duration="00:00:02.0000000" />
+                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:02.0000000" />
+                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:20.0000000" />
+                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:07.0000000" />
+                  </Results>
+                  <TestDefinitions>
+                    <UnitTest id="p1"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                    <UnitTest id="p2"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                    <UnitTest id="p3"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                    <UnitTest id="b1"><TestMethod className="Example.Beta" name="SingleCase" /></UnitTest>
+                  </TestDefinitions>
+                </TestRun>
+                """;
+            var run3Trx = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results>
+                    <UnitTestResult testId="p1" testName="param (1)" outcome="Passed" duration="00:00:00.5000000" />
+                    <UnitTestResult testId="p2" testName="param (2)" outcome="Passed" duration="00:00:00.5000000" />
+                    <UnitTestResult testId="p3" testName="param (3)" outcome="Passed" duration="00:00:05.0000000" />
+                    <UnitTestResult testId="b1" testName="single" outcome="Passed" duration="00:00:03.0000000" />
+                  </Results>
+                  <TestDefinitions>
+                    <UnitTest id="p1"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                    <UnitTest id="p2"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                    <UnitTest id="p3"><TestMethod className="Example.Alpha" name="ParamCase" /></UnitTest>
+                    <UnitTest id="b1"><TestMethod className="Example.Beta" name="SingleCase" /></UnitTest>
+                  </TestDefinitions>
+                </TestRun>
+                """;
+
+            await WriteRunTrxAsync(fixtureRoot, "run-1", "shard-1.trx", run1Shard1);
+            await WriteRunTrxAsync(fixtureRoot, "run-1", "shard-2.trx", run1Shard2);
+            await WriteRunTrxAsync(fixtureRoot, "run-2", "all.trx", run2Trx);
+            await WriteRunTrxAsync(fixtureRoot, "run-3", "all.trx", run3Trx);
+
+            var result = await RunScriptAsync("-ResultsPath", fixtureRoot, "-CrossRun");
+
+            AssertSucceeded(result);
+            StringAssert.Contains(result.StdOut, "| 3 | 4 | 0 | 17.0s |");
+            StringAssert.Contains(result.StdOut, "| Example.Alpha | 12.0s | 3 |");
+            StringAssert.Contains(result.StdOut, "| Example.Beta | 5.0s | 1 |");
+            StringAssert.Contains(result.StdOut, "| Example.Alpha.ParamCase | 3 | 1.0s | 12.0s |");
+            StringAssert.Contains(result.StdOut, "| Example.Beta.SingleCase | 1 | 5.0s | 5.0s |");
+            Assert.IsFalse(
+                result.StdOut.Contains(" x ", StringComparison.Ordinal) ||
+                result.StdOut.Contains(" = ", StringComparison.Ordinal),
+                "Cross-run method breakdown must not render a multiplication/equality formula.");
+            Assert.IsTrue(
+                result.StdOut.IndexOf("| Example.Alpha.ParamCase |", StringComparison.Ordinal) <
+                result.StdOut.IndexOf("| Example.Beta.SingleCase |", StringComparison.Ordinal),
+                "Slowest methods must rank by median per-run sum, not median per-row.");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
+    }
+
+    [TestMethod]
+    public async Task CrossRun_TestCategoryAggregatesUncategorizedAndMultiCategoryCasesAsync()
+    {
+        var fixtureRoot = CreateFixtureRoot();
+        try
+        {
+            string BuildCategoryTrx(double uncatSec, double procSec, double multiSec) => $"""
+                <?xml version="1.0" encoding="utf-8"?>
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results>
+                    <UnitTestResult testId="u" testName="uncat" outcome="Passed" duration="00:00:{uncatSec.ToString("00.0", CultureInfo.InvariantCulture)}" />
+                    <UnitTestResult testId="p" testName="proc" outcome="Passed" duration="00:00:{procSec.ToString("00.0", CultureInfo.InvariantCulture)}" />
+                    <UnitTestResult testId="m" testName="multi" outcome="Passed" duration="00:00:{multiSec.ToString("00.0", CultureInfo.InvariantCulture)}" />
+                  </Results>
+                  <TestDefinitions>
+                    <UnitTest id="u"><TestMethod className="Example.Cat" name="Uncat" /></UnitTest>
+                    <UnitTest id="p">
+                      <TestCategory><TestCategoryItem TestCategory="Process" /></TestCategory>
+                      <TestMethod className="Example.Cat" name="Proc" />
+                    </UnitTest>
+                    <UnitTest id="m">
+                      <TestCategory>
+                        <TestCategoryItem TestCategory="Process" />
+                        <TestCategoryItem TestCategory="RepoSolution" />
+                      </TestCategory>
+                      <TestMethod className="Example.Cat" name="Multi" />
+                    </UnitTest>
+                  </TestDefinitions>
+                </TestRun>
+                """;
+
+            await WriteRunTrxAsync(fixtureRoot, "run-a", "r.trx", BuildCategoryTrx(2.0, 4.0, 6.0));
+            await WriteRunTrxAsync(fixtureRoot, "run-b", "r.trx", BuildCategoryTrx(4.0, 8.0, 10.0));
+
+            var result = await RunScriptAsync("-ResultsPath", fixtureRoot, "-CrossRun");
+
+            AssertSucceeded(result);
+            StringAssert.Contains(result.StdOut, "| Process | 14.0s | 2 |");
+            StringAssert.Contains(result.StdOut, "| RepoSolution | 8.0s | 1 |");
+            StringAssert.Contains(result.StdOut, "| (none) | 3.0s | 1 |");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
+    }
+
+    [TestMethod]
+    public async Task CrossRun_CountsExecutedVsNotExecutedAccuratelyAsync()
+    {
+        var fixtureRoot = CreateFixtureRoot();
+        try
+        {
+            var run1 = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results>
+                    <UnitTestResult testId="a" testName="pass1" outcome="Passed" duration="00:00:02.0000000" />
+                    <UnitTestResult testId="b" testName="fail1" outcome="Failed" duration="00:00:04.0000000" />
+                    <UnitTestResult testId="c" testName="skip1" outcome="NotExecuted" duration="00:00:50.0000000" />
+                  </Results>
+                  <TestDefinitions>
+                    <UnitTest id="a"><TestMethod className="Example.Outcomes" name="Pass1" /></UnitTest>
+                    <UnitTest id="b"><TestMethod className="Example.Outcomes" name="Fail1" /></UnitTest>
+                    <UnitTest id="c"><TestMethod className="Example.Outcomes" name="Skip1" /></UnitTest>
+                  </TestDefinitions>
+                </TestRun>
+                """;
+            var run2 = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results>
+                    <UnitTestResult testId="a" testName="pass1" outcome="Passed" duration="00:00:04.0000000" />
+                    <UnitTestResult testId="b" testName="pass2" outcome="Passed" duration="00:00:06.0000000" />
+                    <UnitTestResult testId="c" testName="skip1" outcome="NotExecuted" duration="00:00:50.0000000" />
+                    <UnitTestResult testId="d" testName="skip2" outcome="NotExecuted" duration="00:00:50.0000000" />
+                  </Results>
+                  <TestDefinitions>
+                    <UnitTest id="a"><TestMethod className="Example.Outcomes" name="Pass1" /></UnitTest>
+                    <UnitTest id="b"><TestMethod className="Example.Outcomes" name="Pass2" /></UnitTest>
+                    <UnitTest id="c"><TestMethod className="Example.Outcomes" name="Skip1" /></UnitTest>
+                    <UnitTest id="d"><TestMethod className="Example.Outcomes" name="Skip2" /></UnitTest>
+                  </TestDefinitions>
+                </TestRun>
+                """;
+
+            await WriteRunTrxAsync(fixtureRoot, "run-1", "r.trx", run1);
+            await WriteRunTrxAsync(fixtureRoot, "run-2", "r.trx", run2);
+
+            var result = await RunScriptAsync("-ResultsPath", fixtureRoot, "-CrossRun");
+
+            AssertSucceeded(result);
+            StringAssert.Contains(result.StdOut, "| 2 | 2 | 1.5 | 8.0s |");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
+    }
+
+    [TestMethod]
+    public async Task CrossRun_SanitizesMarkdownAndExcludesCodeBasePathsAsync()
+    {
+        var fixtureRoot = CreateFixtureRoot();
+        try
+        {
+            var dirtyTrx = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results>
+                    <UnitTestResult testId="a" testName="row" outcome="Passed" duration="00:00:02.0000000" />
+                  </Results>
+                  <TestDefinitions>
+                    <UnitTest id="a" storage="/secret/repo/tests.dll">
+                      <TestCategory><TestCategoryItem TestCategory="Cat|&#xA;One" /></TestCategory>
+                      <TestMethod codeBase="C:\private-source\tests.dll" className="Example.Pipe|&#xA;Class" name="Case|One" />
+                    </UnitTest>
+                  </TestDefinitions>
+                </TestRun>
+                """;
+
+            await WriteRunTrxAsync(fixtureRoot, "run-1", "r.trx", dirtyTrx);
+            await WriteRunTrxAsync(fixtureRoot, "run-2", "r.trx", dirtyTrx);
+
+            var result = await RunScriptAsync("-ResultsPath", fixtureRoot, "-CrossRun");
+
+            AssertSucceeded(result);
+            Assert.IsFalse(
+                result.StdOut.Contains("private-source", StringComparison.OrdinalIgnoreCase),
+                "TRX codeBase paths must never leak into cross-run output.");
+            Assert.IsFalse(
+                result.StdOut.Contains("secret/repo", StringComparison.OrdinalIgnoreCase),
+                "TRX storage paths must never leak into cross-run output.");
+            StringAssert.Contains(result.StdOut, @"| Cat\| One |");
+            StringAssert.Contains(result.StdOut, @"| Example.Pipe\| Class |");
+            StringAssert.Contains(result.StdOut, @"| Example.Pipe\| Class.Case\|One |");
+            foreach (var row in result.StdOut.Split('\n').Select(static l => l.Trim()).Where(static l => l.StartsWith(@"| Cat\|", StringComparison.Ordinal) || l.StartsWith(@"| Example.Pipe\| Class |", StringComparison.Ordinal)))
+            {
+                Assert.AreEqual(4, CountMarkdownCells(row), $"Unexpected column count in 3-cell row: {row}");
+            }
+            var methodRow = result.StdOut.Split('\n').Select(static l => l.Trim()).Single(static l => l.StartsWith(@"| Example.Pipe\| Class.Case\|One |", StringComparison.Ordinal));
+            Assert.AreEqual(5, CountMarkdownCells(methodRow), $"Unexpected column count in method row: {methodRow}");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
+    }
+
+    [TestMethod]
     public async Task MissingResults_EmitsClearSummaryAndSucceedsAsync()
     {
         var missingPath = Path.Combine(
@@ -763,6 +1010,13 @@ public sealed class TestResultsSummaryContractTests
             Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(fixtureRoot);
         return fixtureRoot;
+    }
+
+    private static async Task WriteRunTrxAsync(string fixtureRoot, string runDir, string fileName, string content)
+    {
+        var dir = Path.Combine(fixtureRoot, runDir);
+        Directory.CreateDirectory(dir);
+        await File.WriteAllTextAsync(Path.Combine(dir, fileName), content);
     }
 
     private static Task<PwshScriptResult> RunScriptAsync(params string[] arguments)

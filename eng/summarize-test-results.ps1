@@ -12,13 +12,28 @@ When OutputPath is omitted, Markdown is written to stdout. When OutputPath is
 provided, one complete summary is appended in UTF-8 so an existing GitHub step
 summary is preserved. Missing paths or paths containing no TRX files produce a
 clear no-results summary and exit successfully. Malformed TRX input fails.
+
+When -CrossRun is specified, each immediate child directory of each directory in
+-ResultsPath is treated as one run (for example, downloaded gh run directories).
+One invocation summarizes one platform's run directories; never mix Windows and
+Linux runs in the same invocation (the script does not infer platform from TRX
+machine names or paths). Run the script once with Windows run directories and
+once with Linux run directories to compare platforms.
+
+.EXAMPLE
+pwsh -NoProfile -File ./eng/summarize-test-results.ps1 -ResultsPath ./artifacts/windows-runs -CrossRun
+
+.EXAMPLE
+pwsh -NoProfile -File ./eng/summarize-test-results.ps1 -ResultsPath ./artifacts/linux-runs -CrossRun
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [string[]]$ResultsPath,
 
-    [string]$OutputPath
+    [string]$OutputPath,
+
+    [switch]$CrossRun
 )
 
 Set-StrictMode -Version Latest
@@ -148,9 +163,20 @@ function Read-TrxCases {
             throw 'Malformed MSTest TRX contains duplicate test definitions.'
         }
 
+        $categories = [System.Collections.Generic.SortedSet[string]]::new(
+            [System.StringComparer]::Ordinal)
+        foreach ($categoryNode in $unitTest.SelectNodes(
+            "./*[local-name()='TestCategory']/*[local-name()='TestCategoryItem']")) {
+            $categoryName = $categoryNode.GetAttribute('TestCategory')
+            if (-not [string]::IsNullOrWhiteSpace($categoryName)) {
+                [void]$categories.Add($categoryName.Trim())
+            }
+        }
+
         $definitions.Add($testId, [pscustomobject]@{
             ClassName = $className
             MethodName = $methodName
+            Categories = [string[]]@($categories)
         })
     }
 
@@ -181,6 +207,7 @@ function Read-TrxCases {
         [pscustomobject]@{
             ClassName = $definition.ClassName
             MethodName = $definition.MethodName
+            Categories = $definition.Categories
             DurationTicks = $duration.Ticks
             Outcome = $outcome
         }
@@ -246,6 +273,312 @@ function Get-TimingAggregates {
     return $ordered
 }
 
+function Get-Median {
+    param([double[]]$Values)
+
+    if ($null -eq $Values -or $Values.Count -eq 0) {
+        return 0.0
+    }
+
+    $sorted = [double[]]@($Values | Sort-Object)
+    $count = $sorted.Count
+    $mid = [int][Math]::Floor($count / 2)
+    if ($count % 2 -eq 1) {
+        return $sorted[$mid]
+    }
+
+    return ($sorted[$mid - 1] + $sorted[$mid]) / 2.0
+}
+
+function Format-Seconds {
+    param([double]$Seconds)
+
+    return $Seconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + 's'
+}
+
+function Format-Count {
+    param([double]$Value)
+
+    if ([Math]::Abs($Value - [Math]::Round($Value)) -lt 1e-9) {
+        return ([long][Math]::Round($Value)).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    }
+
+    return $Value.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Publish-CrossRunSummary {
+    param(
+        [Parameter(Mandatory)][string[]]$InputPaths,
+        [Parameter(Mandatory)][System.StringComparer]$PathComparer,
+        [Parameter(Mandatory)][string]$NoResultsMarkdown,
+        [string]$SummaryOutputPath
+    )
+
+    $runs = [System.Collections.Generic.List[object]]::new()
+    $allTrxPaths = [System.Collections.Generic.List[string]]::new()
+    $seenRunDirs = [System.Collections.Generic.HashSet[string]]::new($PathComparer)
+
+    foreach ($candidatePath in $InputPaths) {
+        if ([string]::IsNullOrWhiteSpace($candidatePath) -or
+            -not (Test-Path -LiteralPath $candidatePath)) {
+            continue
+        }
+
+        $item = Get-Item -LiteralPath $candidatePath
+        if (-not $item.PSIsContainer) {
+            continue
+        }
+
+        foreach ($childDir in @(Get-ChildItem -LiteralPath $item.FullName -Directory | Sort-Object Name)) {
+            $fullChildDir = [System.IO.Path]::GetFullPath($childDir.FullName)
+            if (-not $seenRunDirs.Add($fullChildDir)) {
+                continue
+            }
+
+            $runTrxSet = [System.Collections.Generic.HashSet[string]]::new($PathComparer)
+            foreach ($file in Get-ChildItem -LiteralPath $fullChildDir -File -Recurse) {
+                if ([System.IO.Path]::GetExtension($file.Name).Equals(
+                        '.trx',
+                        [System.StringComparison]::OrdinalIgnoreCase)) {
+                    [void]$runTrxSet.Add([System.IO.Path]::GetFullPath($file.FullName))
+                }
+            }
+
+            if ($runTrxSet.Count -eq 0) {
+                continue
+            }
+
+            $runTrxList = [System.Collections.Generic.List[string]]::new()
+            foreach ($p in $runTrxSet) {
+                $runTrxList.Add($p)
+                $allTrxPaths.Add($p)
+            }
+            $runTrxList.Sort($PathComparer)
+            $runs.Add([pscustomobject]@{
+                Name = $childDir.Name
+                TrxFiles = $runTrxList
+            })
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($SummaryOutputPath)) {
+        $canonicalOutputPath = [System.IO.Path]::GetFullPath($SummaryOutputPath)
+        foreach ($trxPath in $allTrxPaths) {
+            if ($PathComparer.Equals($canonicalOutputPath, $trxPath)) {
+                throw 'OutputPath must not overwrite or append to an input TRX file.'
+            }
+        }
+    }
+
+    if ($runs.Count -eq 0) {
+        Publish-Summary -Markdown $NoResultsMarkdown
+        return
+    }
+
+    $notExecutedOutcomes = @('NOTEXECUTED', 'SKIPPED', 'INCONCLUSIVE', 'PENDING')
+    $allCategories = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $allClasses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $allMethods = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
+    $runSummaries = [System.Collections.Generic.List[object]]::new()
+    $totalCaseCount = 0
+
+    foreach ($run in $runs) {
+        $executedCount = 0
+        $notExecutedCount = 0
+        $sumTicks = [long]0
+        $catTicks = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
+        $catCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
+        $classTicks = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
+        $classCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
+        $methodRowTicks = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[double]]]::new(
+            [System.StringComparer]::Ordinal)
+
+        foreach ($trxFile in $run.TrxFiles) {
+            foreach ($testCase in @(Read-TrxCases -Path $trxFile)) {
+                $totalCaseCount++
+                $upperOutcome = $testCase.Outcome.ToUpperInvariant()
+                if ($upperOutcome -in $notExecutedOutcomes) {
+                    $notExecutedCount++
+                    continue
+                }
+
+                $executedCount++
+                $sumTicks += $testCase.DurationTicks
+
+                $caseCategories = if ($null -ne $testCase.Categories -and $testCase.Categories.Count -gt 0) {
+                    $testCase.Categories
+                }
+                else {
+                    @('(none)')
+                }
+                foreach ($cat in $caseCategories) {
+                    [void]$allCategories.Add($cat)
+                    $prevTicks = if ($catTicks.ContainsKey($cat)) { $catTicks[$cat] } else { [long]0 }
+                    $catTicks[$cat] = $prevTicks + $testCase.DurationTicks
+                    $prevCount = if ($catCounts.ContainsKey($cat)) { $catCounts[$cat] } else { 0 }
+                    $catCounts[$cat] = $prevCount + 1
+                }
+
+                [void]$allClasses.Add($testCase.ClassName)
+                $prevClassTicks = if ($classTicks.ContainsKey($testCase.ClassName)) { $classTicks[$testCase.ClassName] } else { [long]0 }
+                $classTicks[$testCase.ClassName] = $prevClassTicks + $testCase.DurationTicks
+                $prevClassCount = if ($classCounts.ContainsKey($testCase.ClassName)) { $classCounts[$testCase.ClassName] } else { 0 }
+                $classCounts[$testCase.ClassName] = $prevClassCount + 1
+
+                $methodKey = $testCase.ClassName + [char]0 + $testCase.MethodName
+                if (-not $allMethods.ContainsKey($methodKey)) {
+                    $allMethods.Add($methodKey, $testCase.ClassName + '.' + $testCase.MethodName)
+                }
+                if (-not $methodRowTicks.ContainsKey($methodKey)) {
+                    $methodRowTicks.Add($methodKey, [System.Collections.Generic.List[double]]::new())
+                }
+                $methodRowTicks[$methodKey].Add($testCase.DurationTicks / [double][TimeSpan]::TicksPerSecond)
+            }
+        }
+
+        $runSummaries.Add([pscustomobject]@{
+            ExecutedCount = $executedCount
+            NotExecutedCount = $notExecutedCount
+            SumSeconds = $sumTicks / [double][TimeSpan]::TicksPerSecond
+            CatTicks = $catTicks
+            CatCounts = $catCounts
+            ClassTicks = $classTicks
+            ClassCounts = $classCounts
+            MethodRowTicks = $methodRowTicks
+        })
+    }
+
+    if ($totalCaseCount -eq 0) {
+        Publish-Summary -Markdown $NoResultsMarkdown
+        return
+    }
+
+    $medianExecuted = Get-Median ([double[]]@($runSummaries | ForEach-Object { [double]$_.ExecutedCount }))
+    $medianNotExecuted = Get-Median ([double[]]@($runSummaries | ForEach-Object { [double]$_.NotExecutedCount }))
+    $medianSumSeconds = Get-Median ([double[]]@($runSummaries | ForEach-Object { $_.SumSeconds }))
+
+    $categoryRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($cat in $allCategories) {
+        $runSums = [double[]]@($runSummaries | ForEach-Object {
+            if ($_.CatTicks.ContainsKey($cat)) { $_.CatTicks[$cat] / [double][TimeSpan]::TicksPerSecond } else { 0.0 }
+        })
+        $runCounts = [double[]]@($runSummaries | ForEach-Object {
+            if ($_.CatCounts.ContainsKey($cat)) { [double]$_.CatCounts[$cat] } else { 0.0 }
+        })
+        $categoryRows.Add([pscustomobject]@{
+            Name = $cat
+            MedianSumSeconds = Get-Median $runSums
+            MedianCases = Get-Median $runCounts
+        })
+    }
+    $categoryRows.Sort([System.Comparison[object]]{
+        param($left, $right)
+        $cmp = $right.MedianSumSeconds.CompareTo($left.MedianSumSeconds)
+        if ($cmp -ne 0) { return $cmp }
+        return [System.StringComparer]::Ordinal.Compare($left.Name, $right.Name)
+    })
+
+    $classRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($cls in $allClasses) {
+        $runSums = [double[]]@($runSummaries | ForEach-Object {
+            if ($_.ClassTicks.ContainsKey($cls)) { $_.ClassTicks[$cls] / [double][TimeSpan]::TicksPerSecond } else { 0.0 }
+        })
+        $runCounts = [double[]]@($runSummaries | ForEach-Object {
+            if ($_.ClassCounts.ContainsKey($cls)) { [double]$_.ClassCounts[$cls] } else { 0.0 }
+        })
+        $classRows.Add([pscustomobject]@{
+            Name = $cls
+            MedianSumSeconds = Get-Median $runSums
+            MedianCases = Get-Median $runCounts
+        })
+    }
+    $classRows.Sort([System.Comparison[object]]{
+        param($left, $right)
+        $cmp = $right.MedianSumSeconds.CompareTo($left.MedianSumSeconds)
+        if ($cmp -ne 0) { return $cmp }
+        return [System.StringComparer]::Ordinal.Compare($left.Name, $right.Name)
+    })
+
+    $methodRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in $allMethods.GetEnumerator()) {
+        $key = $entry.Key
+        $displayName = $entry.Value
+        $runSums = [System.Collections.Generic.List[double]]::new()
+        $runCounts = [System.Collections.Generic.List[double]]::new()
+        $perRowMedians = [System.Collections.Generic.List[double]]::new()
+        foreach ($rs in $runSummaries) {
+            if ($rs.MethodRowTicks.ContainsKey($key) -and $rs.MethodRowTicks[$key].Count -gt 0) {
+                $rowSecs = [double[]]@($rs.MethodRowTicks[$key])
+                $runSum = 0.0
+                foreach ($v in $rowSecs) { $runSum += $v }
+                $runSums.Add($runSum)
+                $runCounts.Add([double]$rowSecs.Count)
+                $perRowMedians.Add((Get-Median $rowSecs))
+            }
+            else {
+                $runSums.Add(0.0)
+                $runCounts.Add(0.0)
+            }
+        }
+        $medSum = Get-Median ([double[]]@($runSums))
+        $medRows = Get-Median ([double[]]@($runCounts))
+        $medPerRow = Get-Median ([double[]]@($perRowMedians))
+        $methodRows.Add([pscustomobject]@{
+            Name = $displayName
+            MedianRows = $medRows
+            MedianPerRowSeconds = $medPerRow
+            MedianSumSeconds = $medSum
+        })
+    }
+    $methodRows.Sort([System.Comparison[object]]{
+        param($left, $right)
+        $cmp = $right.MedianSumSeconds.CompareTo($left.MedianSumSeconds)
+        if ($cmp -ne 0) { return $cmp }
+        return [System.StringComparer]::Ordinal.Compare($left.Name, $right.Name)
+    })
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('## Cross-run test timing summary')
+    $lines.Add('')
+    $lines.Add('| Runs | Median executed | Median NotExecuted | Median summed duration |')
+    $lines.Add('| ---: | ---: | ---: | ---: |')
+    $lines.Add("| $($runs.Count) | $(Format-Count $medianExecuted) | $(Format-Count $medianNotExecuted) | $(Format-Seconds $medianSumSeconds) |")
+    $lines.Add('')
+    $lines.Add('### TestCategory medians')
+    $lines.Add('')
+    $lines.Add('| TestCategory | Median sum | Median cases |')
+    $lines.Add('| --- | ---: | ---: |')
+    foreach ($row in $categoryRows) {
+        $lines.Add(
+            "| $(ConvertTo-MarkdownCell $row.Name) | " +
+            "$(Format-Seconds $row.MedianSumSeconds) | $(Format-Count $row.MedianCases) |")
+    }
+    $lines.Add('')
+    $lines.Add('### Top 15 slowest classes (cross-run median)')
+    $lines.Add('')
+    $lines.Add('| Class | Median sum | Median cases |')
+    $lines.Add('| --- | ---: | ---: |')
+    foreach ($row in @($classRows | Select-Object -First 15)) {
+        $lines.Add(
+            "| $(ConvertTo-MarkdownCell $row.Name) | " +
+            "$(Format-Seconds $row.MedianSumSeconds) | $(Format-Count $row.MedianCases) |")
+    }
+    $lines.Add('')
+    $lines.Add('### Top 15 slowest methods (cross-run median)')
+    $lines.Add('')
+    $lines.Add('| Method | Median rows | Median per-row s | Median per-run sum |')
+    $lines.Add('| --- | ---: | ---: | ---: |')
+    foreach ($row in @($methodRows | Select-Object -First 15)) {
+        $lines.Add(
+            "| $(ConvertTo-MarkdownCell $row.Name) | " +
+            "$(Format-Count $row.MedianRows) | " +
+            "$(Format-Seconds $row.MedianPerRowSeconds) | " +
+            "$(Format-Seconds $row.MedianSumSeconds) |")
+    }
+
+    Publish-Summary -Markdown ($lines -join [Environment]::NewLine)
+}
+
 $noResultsMarkdown = @'
 ## Test timing summary
 
@@ -257,6 +590,15 @@ $pathComparer = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
 }
 else {
     [System.StringComparer]::Ordinal
+}
+
+if ($CrossRun) {
+    Publish-CrossRunSummary `
+        -InputPaths $ResultsPath `
+        -PathComparer $pathComparer `
+        -NoResultsMarkdown $noResultsMarkdown `
+        -SummaryOutputPath $OutputPath
+    exit 0
 }
 $discoveredPaths = [System.Collections.Generic.HashSet[string]]::new($pathComparer)
 foreach ($candidatePath in $ResultsPath) {
