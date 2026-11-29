@@ -611,6 +611,7 @@
 | `di-inference-lookalike-symbols` | Low | — | **Correct DI inference identity** — bind collection suppression and factory-return inference to semantic identities. [type: bug] [source: remediation DI cold plan review 2026-11-25] | S | items/di-inference-lookalike-symbols.md |
 | `workspace-metadata-add-native-clr-lookup` | Low | — | **Fix native CLR lookup during supported metadata additions** — reproduce the direct workspace integration failure without adding a metadata-edit tool. [type: bug] [source: remediation 2026-11-25] | M | items/workspace-metadata-add-native-clr-lookup.md |
 | `symbol-search-display-dedup-cross-assembly` | Low | — | **Preserve distinct same-display search symbols** — dedupe by symbol identity across projects and search passes. [type: bug] [source: remediation 2026-11-25] | S | items/symbol-search-display-dedup-cross-assembly.md |
+| `test-heavy-class-cost-namespace-relocation` | Low | — | **Cut the per-test cost of NamespaceRelocationTests** — profile the retained full-solution cases and reduce the dominant cost without weakening assertions. [type: test-refactor] [source: agent-collab 01M8HD3Q5X22W0J3QWD9H500JT seq 350] | S | items/test-heavy-class-cost-namespace-relocation.md |
 
 ## Defer
 
