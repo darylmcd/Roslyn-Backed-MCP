@@ -111,6 +111,27 @@ Guard contract (`DocsTierTestConsumerContractTests`; its class summary lists the
 
 `eng/verify-release.ps1` stays a standalone release gate with the complete default. CI passes `-TestShardOnly` only on non-owner legs so platform-neutral policy and publish/hash work runs once, on the artifact owner. Step detail: `ai_docs/references/ci-internals.md`.
 
+## Release Evidence
+
+Operator decision D8-B (2026-11-29, conditions C1-C5): publish reuses existing proof for the exact released code instead of re-running the suite. Checker: `eng/verify-release-evidence.ps1`.
+
+| Id | Condition | Where |
+|---|---|---|
+| C1 | The bump's exact base commit has a green `verify-release-base` job: unsharded `verify-release.ps1 -Configuration Release -NoCoverage`, Network tests included, Benchmark excluded | `.github/workflows/verify-release-base.yml`; daily schedule and dispatch, protected `main` only |
+| C2 | Release diff `base..release` = the seven version files (version fields only) + `CHANGELOG.md` (additions only, one new `## [X.Y.Z] - ` section) + deleted `changelog.d/*.md` fragments (never `README.md`); any rename, copy, addition or other edit refuses | `-Check ReleaseDiff`; release-cut before tagging, publish |
+| C3 | `-RequireConsumedFragments` runs on the release tree, never on the base | release-cut before tagging; publish proof mode |
+| C4 | The release commit is on `origin/main`, has one parent (the base), is the squash merge of one same-repository `release: vX.Y.Z` PR, and its tree equals the reviewed PR head; that head has a green full-route `ci.yml` run (`validate`, `quality`, `sdk-floor (11.0.100)` and every `validate-leg` success). A tag must peel to the release commit | `-Check Publication` |
+| C5 | Network tests run in C1. `ci.yml` dispatch/schedule keeps its coverage run, separately | `verify-release-base.yml` |
+
+| Rule | Detail |
+|---|---|
+| Base run de-duplication | The `existing-proof` job skips the suite when C1 already holds for the SHA; a skipped suite never counts as proof (the checker reads the job and its verify step, not the run conclusion) |
+| Publish triggers | Tag push, release, manual dispatch and dry run all run `Verify release evidence` first; a refusal stops before build, pack and NuGet authentication |
+| Proof mode | `verify-release.ps1 -ReleaseEvidencePath <record>` requires `-NoCoverage -RequireConsumedFragments` and no shard, network or docs selection; the record must name the checked-out commit and tree with no tracked edits. It runs every non-test gate, the clean build and publish/hash, and skips only `dotnet test` |
+| Package | Pack, `.nupkg`/`.snupkg` and McpServer/`server.json` checks, then an installed-tool `initialize` smoke that must report the release version |
+| Residual (operator-accepted) | Released binary identity differs from the base; version-input-dependent in-process behavior runs only sharded |
+| Local default | `verify-release.ps1` without `-ReleaseEvidencePath` is unchanged and stays the diagnosis path |
+
 ## Hosted Shard Weighting Decision
 
 Standing decision (history: decision log). Hosted shard weighting is the per-image duration profile `eng/shard-duration-profile.json`, not static case counts.

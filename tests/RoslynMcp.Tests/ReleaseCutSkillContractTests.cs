@@ -103,6 +103,55 @@ public sealed partial class ReleaseCutSkillContractTests
         }
     }
 
+    [TestMethod]
+    public void ReleaseCutSkill_GatesBumpMergeAndTagOnReleaseEvidence()
+    {
+        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        var skill = File.ReadAllText(Path.Combine(repositoryRoot, ".claude", "skills", "release-cut", "SKILL.md"))
+            .Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        int Section(string heading)
+        {
+            var index = skill.IndexOf(heading, StringComparison.Ordinal);
+            Assert.IsTrue(index >= 0, $"Heading '{heading}' was not found.");
+            return index;
+        }
+
+        var step1 = Section("### Step 1: Preflight");
+        var step2 = Section("### Step 2: Bump");
+        var step3 = Section("### Step 3: Verify");
+        var step4 = Section("### Step 4: Ship");
+        var step5 = Section("### Step 5: Tag");
+        var step6 = Section("### Step 6: Reinstall");
+
+        // C1: the base proof runs in preflight, before any bump edit.
+        var baseRun = skill.IndexOf("-Check BaseRun", step1, StringComparison.Ordinal);
+        Assert.IsTrue(baseRun > step1 && baseRun < step2, "Step 1 must prove the release base before Step 2 bumps.");
+        StringAssert.Contains(skill[step1..step2], "gh workflow run verify-release-base.yml");
+
+        // C3: consumed fragments are judged on the release tree; the suite is not a release gate.
+        var step3Text = skill[step3..step4];
+        StringAssert.Contains(step3Text, "eng/verify-breaking-version-bump.ps1 -RequireConsumedFragments");
+        StringAssert.Contains(step3Text, "Optional diagnosis only.");
+
+        // C2: the release-only diff and the unmoved base are checked before the merge.
+        var step4Text = skill[step4..step5];
+        foreach (var block in new[] { step4Text[..step4Text.IndexOf("**Record exact PR head tree", StringComparison.Ordinal)], step4Text[step4Text.IndexOf("fall back to the manual sequence", StringComparison.Ordinal)..] })
+        {
+            var diff = block.IndexOf("-Check ReleaseDiff -BaseSha $RELEASE_BASE_SHA -ReleaseSha $RELEASE_HEAD_SHA", StringComparison.Ordinal);
+            var unmoved = block.IndexOf("-ne $RELEASE_BASE_SHA", StringComparison.Ordinal);
+            Assert.IsTrue(diff >= 0 && unmoved > diff, "Each Step 4 path must check the release diff, then that origin/main is still the proven base.");
+            var merge = block.IndexOf("gh pr merge $prNumber", StringComparison.Ordinal);
+            Assert.IsTrue(merge < 0 || merge > unmoved, "The merge call must follow both evidence gates.");
+        }
+
+        // C4: the tag is created only after the checker publish runs accepts the merge commit.
+        var publication = skill.IndexOf("-Check Publication -Repository $REPO -ReleaseSha $RELEASE_MERGE_SHA", step5, StringComparison.Ordinal);
+        var tagCreate = skill.IndexOf("tag -a \"v$V\" $RELEASE_MERGE_SHA", step5, StringComparison.Ordinal);
+        Assert.IsTrue(publication > step5 && tagCreate > publication && tagCreate < step6,
+            "Step 5 must prove the publication evidence before creating or pushing the tag.");
+    }
+
     [GeneratedRegex(@"git\b[^\r\n]*\btag\s+-a\b[^\r\n]*")]
     private static partial Regex GitTagAnnotatedRegex();
 

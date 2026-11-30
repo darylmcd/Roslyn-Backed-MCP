@@ -37,13 +37,14 @@ Steps 1 through 5 run inside a dedicated release worktree `$WORKTREE = Join-Path
 - **Worktree has disallowed dirty state or untracked residue**:
   - On a **fresh cut** (pre-bump) or **resumed post-commit / post-merge** tree (`HEAD` already points to a bumped commit or merged PR): `git -C $WORKTREE status --porcelain` MUST be completely empty (and on a fresh cut, `git -C $WORKTREE rev-parse HEAD` MUST equal `git -C $WORKTREE rev-parse origin/main`). Message: "Refusing: release worktree must be clean (and at origin/main on a fresh cut)."
   - On a **resumed pre-commit bumped tree** (Step 2 `/bump` ran, Step 4 commit has not): EVERY non-empty line in `git -C $WORKTREE status --porcelain` MUST be tracked (`??` untracked entries are always refused) and MUST belong exclusively to the allowed `/bump` change set (`Directory.Build.props`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `manifest.json`, `.claude-plugin/mcp.json`, `.claude-plugin/server.json`, `CHANGELOG.md`, or deletions under `changelog.d/*.md`; note `artifacts/` is `.gitignore`d). Any other modified/deleted/untracked entry -> STOP and refuse: "Refusing: unrelated or untracked files in release worktree (<paths>)."
+- **No base proof** (`CI_POLICY.md` § Release Evidence, C1): `eng/verify-release-evidence.ps1 -Check BaseRun -BaseSha $RELEASE_BASE_SHA` still refuses after the Step 1 dispatch-and-wait. Message: "Refusing: no green verify-release-base run proves base <sha>." Publish refuses a release whose base is unproven, so never tag one.
 - `pwsh -NoProfile -File eng/verify-surface-snapshot-freshness.ps1` (run inside `$WORKTREE`) exits non-zero. Message: "Refusing: the .ai-doc-audit.md Live Surface snapshot has drifted from the live surface. Run /surface-audit, refresh the table, and re-date the heading first." The script prints the per-row delta; re-measure rather than hand-editing the numbers to green.
 
 All refusal checks run BEFORE Step 2. Emit the refusal and stop — do not proceed to any delegated skill.
 
 ## Checkpoints
 
-Each step records its result (stdout + exit code + derived values: `$REPO_ROOT`, `$WORKTREE`, `$V`, `$RELEASE_HEAD_SHA`, `$RELEASE_HEAD_TREE`, and `$RELEASE_MERGE_SHA`) so a re-invocation detects completed work and resumes safely even after Step 4 advances `origin/main`. Resolve existing checkpoints **before** computing a new bump from latest `origin/main`:
+Each step records its result (stdout + exit code + derived values: `$REPO_ROOT`, `$WORKTREE`, `$V`, `$RELEASE_BASE_SHA`, `$RELEASE_HEAD_SHA`, `$RELEASE_HEAD_TREE`, and `$RELEASE_MERGE_SHA`) so a re-invocation detects completed work and resumes safely even after Step 4 advances `origin/main`. Resolve existing checkpoints **before** computing a new bump from latest `origin/main`:
 
 - **Step 1 Preflight** — resolve `$REPO_ROOT` (`Split-Path -Parent (git rev-parse --path-format=absolute --git-common-dir)`), run `git -C $REPO_ROOT fetch --no-tags origin main`, and gather **all** incomplete release candidates before bumping:
   1. Open PRs matching `^release/v(\d+\.\d+\.\d+)$` (`gh pr list --state open --search "head:release/v" --json number,headRefName,headRefOid --limit 20`);
@@ -51,10 +52,11 @@ Each step records its result (stdout + exit code + derived values: `$REPO_ROOT`,
   3. Read `$originVersion` from `origin/main:Directory.Build.props` (`git -C $REPO_ROOT show origin/main:Directory.Build.props`): if a merged PR exists for `release/v$originVersion` (`gh pr list --state merged --head "release/v$originVersion" --json number,headRefName,headRefOid,mergeCommit --limit 1`), check both the single `git -C $REPO_ROOT ls-remote --tags origin "refs/tags/v$originVersion" "refs/tags/v${originVersion}^{}"` probe (checking `$LASTEXITCODE -eq 0` — refuse on remote error!) AND local `refs/tags/v$originVersion^{commit}` + `eng/verify-install-layers.ps1`. If either tag completion or Step 6 install refresh is unfinished, include `$originVersion` as an incomplete candidate.
   Deduplicate candidate versions: if more than one distinct version exists -> **STOP and refuse**. If exactly one candidate `$candidateV` exists -> check it does not conflict with `$ARGUMENTS` (when `$candidateV -ne $originVersion`, `$candidateV` must equal `$ARGUMENTS` applied to `$originVersion`), then lock `$V = $candidateV` instead of bumping a second time.
   Only when **zero** incomplete candidates exist does Step 1 compute `$V` by bumping `$originVersion` and create `$WORKTREE` from `origin/main`. Always run the Step 1 worktree cleanliness / allowlist verification on `$WORKTREE` before advancing.
+  Recover `$RELEASE_BASE_SHA` on resume: `${RELEASE_MERGE_SHA}^` once merged, else `git -C $WORKTREE merge-base HEAD origin/main`. The base proof is re-checked on every run; it is never skipped from a checkpoint.
 - **Step 2 Bump** — inside `$WORKTREE`, read `Directory.Build.props`; if `<Version>` already equals `$V` AND `CHANGELOG.md` has a `## [$V] - YYYY-MM-DD` header AND `eng/verify-version-drift.ps1` passes, skip.
-- **Step 3 Verify** — if `(Join-Path $WORKTREE "artifacts/verify-release.log")` exists and its mtime is newer than the newest commit in `$WORKTREE` (and `$WORKTREE` has no dirty post-log edits), skip. Otherwise re-run inside `$WORKTREE`.
+- **Step 3 Verify** — no skip: the release-tree gates are seconds long, so re-run them inside `$WORKTREE`.
 - **Step 4 Ship** — `gh pr list --state merged --head "release/v$V" --limit 1`; if a merged PR exists, recover `$RELEASE_HEAD_SHA` (`gh pr view $prNumber --json headRefOid --jq '.headRefOid'`), `$RELEASE_MERGE_SHA` (`gh pr view $prNumber --json mergeCommit --jq '.mergeCommit.oid'`), and `$RELEASE_HEAD_TREE` (`git -C $WORKTREE rev-parse "${RELEASE_HEAD_SHA}^{tree}"`), verify `$WORKTREE` is completely clean, then skip.
-- **Step 5 Tag** — run `git -C $WORKTREE fetch --no-tags origin main` (never implicit tag auto-fetch!), inspect local `git -C $WORKTREE rev-parse --verify --quiet "refs/tags/v${V}^{commit}"` and ONE pinned remote query `git -C $WORKTREE ls-remote --tags origin "refs/tags/v$V" "refs/tags/v${V}^{}"` (failing closed if `$LASTEXITCODE -ne 0`). Skip ONLY when BOTH exist AND BOTH peel to `$RELEASE_MERGE_SHA`. Handle **local-only** (interrupted push: skip `git tag -a` and resume push + remote peel check) and **remote-only** (fetch remote tag locally without pushing again). On **drift** (either local or remote exists for `v$V` and peels to any different commit or is non-annotated) or failed `ls-remote`, STOP and refuse — never skip on a mismatched tag, treat a query error as missing, or force-push a tag.
+- **Step 5 Tag** — run `git -C $WORKTREE fetch --no-tags origin main` (never implicit tag auto-fetch!), inspect local `git -C $WORKTREE rev-parse --verify --quiet "refs/tags/v${V}^{commit}"` and ONE pinned remote query `git -C $WORKTREE ls-remote --tags origin "refs/tags/v$V" "refs/tags/v${V}^{}"` (failing closed if `$LASTEXITCODE -ne 0`). Skip ONLY when BOTH exist AND BOTH peel to `$RELEASE_MERGE_SHA`. Handle **local-only** (interrupted push: skip `git tag -a` and resume push + remote peel check) and **remote-only** (fetch remote tag locally without pushing again). Before creating or pushing any tag, `eng/verify-release-evidence.ps1 -Check Publication -ReleaseSha $RELEASE_MERGE_SHA` must pass, every run. On **drift** (either local or remote exists for `v$V` and peels to any different commit or is non-annotated) or failed `ls-remote`, STOP and refuse — never skip on a mismatched tag, treat a query error as missing, or force-push a tag.
 - **Step 6 Reinstall** — run `pwsh -NoProfile -File eng/verify-install-layers.ps1`; exit 0 means both layers already track `$V`, so skip. A non-zero exit names the stale layer — re-run only that layer's refresh (6a for Layer 2, 6b for Layer 1), then re-verify.
 
 The probes are best-effort; when uncertain, re-run the step. Re-running `/bump` on an already-bumped repo is a no-op when all 7 files agree (verify-version-drift.ps1 short-circuits).
@@ -147,6 +149,30 @@ finally {
 }
 ```
 
+Prove the base (C1, `CI_POLICY.md` § Release Evidence). The release PR must squash onto exactly this commit, and publish re-checks the same proof:
+
+```powershell
+$REPO = (gh repo view --json nameWithOwner --jq '.nameWithOwner').Trim()
+$RELEASE_BASE_SHA = (git -C $WORKTREE merge-base HEAD origin/main).Trim()
+$baseProof = { pwsh -NoProfile -File (Join-Path $WORKTREE 'eng/verify-release-evidence.ps1') -Check BaseRun -Repository $REPO -BaseSha $RELEASE_BASE_SHA -RepoRoot $WORKTREE }
+& $baseProof
+if ($LASTEXITCODE -ne 0) {
+    # Dispatch runs on main's current head; it proves this base only while main has not moved.
+    if ((git -C $REPO_ROOT rev-parse origin/main).Trim() -ne $RELEASE_BASE_SHA) {
+        throw "Refusing: origin/main moved past release base $RELEASE_BASE_SHA; re-cut from fresh origin/main."
+    }
+    gh workflow run verify-release-base.yml --repo $REPO --ref main
+    if ($LASTEXITCODE -ne 0) { throw "Refusing: could not dispatch verify-release-base." }
+    # Find the run for exactly this SHA (list again until it appears), then block on it (~80 min unsharded).
+    $runId = (gh run list --repo $REPO --workflow verify-release-base.yml --commit $RELEASE_BASE_SHA --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId').Trim()
+    gh run watch $runId --repo $REPO --exit-status
+    & $baseProof
+    if ($LASTEXITCODE -ne 0) { throw "Refusing: no green verify-release-base run proves base $RELEASE_BASE_SHA." }
+}
+```
+
+The daily schedule usually proves `main` already, so the dispatch is the exception. A run that is red is a product failure on `main`: fix it there, never cut a release over it.
+
 The revision comparisons and snapshot gate run **after** `git -C $REPO_ROOT fetch --no-tags origin main` against `$WORKTREE`; never use a pre-fetch remote-tracking ref or the shared primary checkout as the preflight basis.
 
 The snapshot gate is the only non-git preflight check. It compares the `.ai-doc-audit.md` Live Surface table against the README live-surface paragraph (CI-guarded by `ReadmeSurfaceCountTests` against `ServerSurfaceCatalog`) and the shipped `skills/` directory, so it needs no Roslyn workspace load. It exists because that snapshot drifted across twelve tagged releases while its backlog row sat unpicked at Low — a prose reminder did not hold.
@@ -170,58 +196,41 @@ If the CHANGELOG.md `## [Unreleased]` section had content, `/bump` moved it unde
 
 ### Step 3: Verify
 
-Run from `$WORKTREE` (`Push-Location $WORKTREE` .. `Pop-Location` so `pwsh -NoProfile -File eng/...` resolves inside `$WORKTREE`):
+The suite does not re-run here. `CI_POLICY.md` § Release Evidence splits the proof: the base run (Step 1, C1) covers the tests, the release PR's `validate` covers the reviewed tree (C4), and this step checks what only the bumped release tree can show. Run from `$WORKTREE` (`Push-Location $WORKTREE` .. `Pop-Location` so `pwsh -NoProfile -File eng/...` resolves inside `$WORKTREE`):
 
-Run the cheap environment precheck before the publish gate:
-
+```powershell
+pwsh -NoProfile -File eng/verify-version-drift.ps1
+if ($LASTEXITCODE -ne 0) { throw "Refusing: version files disagree." }
+pwsh -NoProfile -File eng/verify-breaking-version-bump.ps1 -RequireConsumedFragments
+if ($LASTEXITCODE -ne 0) { throw "Refusing: pending fragments, or a consumed breaking section without a major bump." }
+pwsh -NoProfile -File eng/verify-ai-docs.ps1
+if ($LASTEXITCODE -ne 0) { throw "Refusing: AI docs gate failed." }
 ```
-pwsh -NoProfile -File eng/verify-release-environment.ps1
-```
 
-The check fails closed unless all of these are true:
-
-| Signal | Required state |
+| Gate | Why |
 |---|---|
-| Available physical memory | At least 4 GiB and at least 20% of installed memory |
-| Pre-existing `testhost` / `MSBuild` / `VBCSCompiler` processes | Zero |
-| Pre-existing `dotnet` processes | At most 8 |
+| `verify-version-drift.ps1` | All 7 version files name `$V` |
+| `verify-breaking-version-bump.ps1 -RequireConsumedFragments` | C3: pending fragments and the breaking-to-major rule can only be judged on the release tree, never on the base |
+| `verify-ai-docs.ps1` | Shipped-skill generality and link check |
 
-Exit `2` is an environment refusal, not a product failure. Close the owning build/test sessions,
-run `dotnet build-server shutdown`, terminate only processes whose ownership you verified, and
-re-run the precheck. Never use image-wide `taskkill` or `killall` commands. Exit `1` means the
-machine state could not be inspected; stop rather than treating the publish gate as trustworthy.
+The exact release-only diff (C2) needs the release commit, so Step 4 checks it before pushing. Publish repeats C2-C4 independently, so a skipped local gate cannot reach NuGet.
 
-Run the publish-gate invocation locally — the same entry point and flags
-`publish-nuget.yml` runs at tag time:
+**Optional diagnosis only.** The full local publish shape still exists for chasing a failure; it is not a release gate. Run the environment precheck first (`pwsh -NoProfile -File eng/verify-release-environment.ps1`; exit `2` is an environment refusal: close owning build/test sessions, run `dotnet build-server shutdown`, terminate only processes whose ownership you verified, never image-wide `taskkill`/`killall`), then:
 
 ```
 pwsh -NoProfile -File eng/verify-release.ps1 -Configuration Release -NoCoverage -RequireConsumedFragments
 ```
 
-**The flags are load-bearing — do NOT drop them to the bare form.**
-
-| Flag | Why |
-|---|---|
-| `-NoCoverage` | Coverage is informational per `CI_POLICY.md` and gates nothing. The bare form is the dispatch/schedule coverage path, and it trips the known Coverlet .NET 10 teardown crash (`coverlet-net10-session-end-crash-upgrade`) — an `AccessViolationException` in `CoverletInProcDataCollector.TestSessionEnd` that aborts the run and returns exit 1 *after every test has already passed*. That is a false red on an otherwise green release. |
-| `-RequireConsumedFragments` | Enforces that a consumed breaking section advances the major. Step 3 is the only local gate for the breaking→major rule; without this flag a mis-typed bump reaches Ship unchecked. |
+Keep `-NoCoverage`: the bare form is the informational coverage path and trips the Coverlet .NET 10 teardown crash (`coverlet-net10-session-end-crash-upgrade`), a false red after every test passed.
 
 Reference invocations (keep this table in sync with the workflows):
 
 | Gate | Invocation |
 |---|---|
 | PR merge gate (`ci.yml`) | `-Configuration Release -NoCoverage -ExcludeNetworkTests` |
-| Publish gate (`publish-nuget.yml`) | `-Configuration Release -NoCoverage -RequireConsumedFragments` |
+| Release base proof (`verify-release-base.yml`) | `-Configuration Release -NoCoverage` |
+| Publish gate (`publish-nuget.yml`) | `-Configuration Release -NoCoverage -RequireConsumedFragments -ReleaseEvidencePath <record>` (proof mode: every non-test gate, no suite) |
 | dispatch / schedule (informational only) | `-Configuration Release` |
-
-Save stdout+stderr to `artifacts/verify-release.log` (tee pattern) so Step 4 Ship has evidence and re-runs can probe the log mtime. If exit code is non-zero: STOP and report the failure. Run `dotnet build-server shutdown` even after a killed or timed-out invocation, then re-run `eng/verify-release-environment.ps1` before retrying. Do NOT proceed to Ship with a red verify.
-
-If the run reports `Failed: 0` yet still exits non-zero, check the tail for a collector crash before treating it as a product failure — see the `-NoCoverage` row above.
-
-For every red verify, record the precheck snapshot and re-check current machine state before
-classifying the result. Measured pressure is a separate signal, not proof that a product crash is
-environmental; reproduce on a clean runner before closing a product investigation.
-
-Also run `pwsh -NoProfile -File eng/verify-ai-docs.ps1` (fast; covers shipped-skill generality + link check).
 
 ### Step 4: Ship (delegate to `/land`)
 
@@ -235,6 +244,21 @@ Run `/land` from `$WORKTREE` (`Push-Location $WORKTREE` .. `Pop-Location`; never
 - Waits for checks to go green on the exact PR head `RELEASE_HEAD_SHA`.
 - Squash-merges with `--match-head-commit` against that exact CI-proven `RELEASE_HEAD_SHA`.
 - Deletes the remote branch and cleans up the release worktree/branch cleanly (close any loaded Roslyn MCP workspace first per Windows teardown discipline below).
+
+**Two evidence gates sit between the release commit and the merge**, so run `/land --open-only` (commit, push, open PR, wait for green), then the gates, then `/land --land=<pr>`:
+
+```powershell
+$RELEASE_HEAD_SHA = (git -C $WORKTREE rev-parse HEAD).Trim()
+# C2: the release commit differs from the proven base only by version fields, CHANGELOG additions and consumed fragments.
+pwsh -NoProfile -File (Join-Path $WORKTREE 'eng/verify-release-evidence.ps1') -Check ReleaseDiff -BaseSha $RELEASE_BASE_SHA -ReleaseSha $RELEASE_HEAD_SHA -RepoRoot $WORKTREE
+if ($LASTEXITCODE -ne 0) { throw "Refusing: release diff is not release-only." }
+# The squash commit's parent must be the proven base; a merge after main moved would publish an unproven base.
+git -C $REPO_ROOT fetch --no-tags origin main
+if ($LASTEXITCODE -ne 0) { throw "Refusing: failed to fetch origin/main." }
+if ((git -C $REPO_ROOT rev-parse origin/main).Trim() -ne $RELEASE_BASE_SHA) {
+    throw "Refusing: origin/main moved past release base $RELEASE_BASE_SHA; close this PR and re-cut."
+}
+```
 
 **Record exact PR head tree and merge commit (REQUIRED before Step 5):**
 1. From the CI-proven PR head (NOT an unreviewed moving `gh` query — confirm `headRefOid` equals the exact SHA passed checks):
@@ -274,9 +298,16 @@ if ($explicitBumpPaths.Count -eq 0) {
 }
 $RELEASE_HEAD_SHA = (git -C $WORKTREE rev-parse HEAD).Trim()
 $RELEASE_HEAD_TREE = (git -C $WORKTREE rev-parse "${RELEASE_HEAD_SHA}^{tree}").Trim()
+pwsh -NoProfile -File (Join-Path $WORKTREE 'eng/verify-release-evidence.ps1') -Check ReleaseDiff -BaseSha $RELEASE_BASE_SHA -ReleaseSha $RELEASE_HEAD_SHA -RepoRoot $WORKTREE
+if ($LASTEXITCODE -ne 0) { throw "Refusing: release diff is not release-only." }
 git -C $WORKTREE push -u origin "release/v$V"
 gh pr create --title "release: v$V" --body "Version bump to $V. See CHANGELOG.md for details."
-# Wait for required checks on exact PR head $RELEASE_HEAD_SHA, then run the single merge call from $REPO_ROOT:
+# Wait for required checks on exact PR head $RELEASE_HEAD_SHA; the squash parent must still be the proven base.
+git -C $REPO_ROOT fetch --no-tags origin main
+if ((git -C $REPO_ROOT rev-parse origin/main).Trim() -ne $RELEASE_BASE_SHA) {
+    throw "Refusing: origin/main moved past release base $RELEASE_BASE_SHA; close this PR and re-cut."
+}
+# Run the single merge call from $REPO_ROOT:
 Push-Location $REPO_ROOT
 try {
     gh pr merge $prNumber --squash --match-head-commit $RELEASE_HEAD_SHA --delete-branch
@@ -314,6 +345,12 @@ Run in `$WORKTREE` via explicit `git -C $WORKTREE` from `$REPO_ROOT` (recreate a
    if ($LASTEXITCODE -ne 0 -or $actualTree -ne $RELEASE_HEAD_TREE) {
        throw "Refusing: merge commit tree '$actualTree' differs from verified PR head tree '$RELEASE_HEAD_TREE'."
    }
+   ```
+
+   Then prove the whole publication contract on the merge commit with the same checker publish runs (`CI_POLICY.md` § Release Evidence: base proof, release-only diff, single parent = base, merged same-repo `release: v$V` PR whose head tree equals the merge tree, green full-route `validate` on that head). A tag the checker would refuse never gets created:
+   ```powershell
+   pwsh -NoProfile -File (Join-Path $WORKTREE 'eng/verify-release-evidence.ps1') -Check Publication -Repository $REPO -ReleaseSha $RELEASE_MERGE_SHA -RepoRoot $WORKTREE
+   if ($LASTEXITCODE -ne 0) { throw "Refusing: release evidence for $RELEASE_MERGE_SHA is incomplete; publish would refuse this tag." }
    ```
 
 2. **Handle all five tag resume/create states (neither, local-only, remote-only, both, drift) from ONE pinned `ls-remote` snapshot:**
@@ -442,11 +479,11 @@ Display a summary:
 ```
 Release vX.Y.Z cut complete.
 
-Step 1 Preflight   ok (clean worktree .worktrees/release-vX.Y.Z at origin/main)
+Step 1 Preflight   ok (clean worktree .worktrees/release-vX.Y.Z at origin/main; base <sha> proven by verify-release-base run <id>)
 Step 2 Bump        ok (7 files -> X.Y.Z)
-Step 3 Verify      ok (N tests, artifacts/verify-release.log)
+Step 3 Verify      ok (version drift, consumed fragments, AI docs on the release tree)
 Step 4 Ship        ok (PR #<n>, merged at <time>, RELEASE_MERGE_SHA=<sha>, RELEASE_HEAD_TREE=<tree>)
-Step 5 Tag         ok (vX.Y.Z -> RELEASE_MERGE_SHA on origin)
+Step 5 Tag         ok (publication evidence proven; vX.Y.Z -> RELEASE_MERGE_SHA on origin)
 Step 6 Refresh     ok (Layer 1 global tool + Layer 2 plugin cache both X.Y.Z; verify-install-layers exit 0; pinned dnx server reports X.Y.Z)
 
 Reminder: restart Claude Code to load the updated server pin, skills, and hooks.
@@ -466,12 +503,12 @@ Current: X.Y.Z
 New:     X.Y.(Z+1) (patch)
 Plan:    Bump -> Verify -> Ship -> Tag -> Reinstall
 
-Step 1 Preflight... ok (clean worktree .worktrees/release-vX.Y.Z at origin/main)
+Step 1 Preflight... ok (clean worktree .worktrees/release-vX.Y.Z at origin/main; base proven)
 Step 2 Bump      ... ok (Directory.Build.props, plugin.json, marketplace.json, manifest.json, mcp.json, server.json, CHANGELOG.md -> X.Y.(Z+1))
                    [CHANGELOG.md ## [X.Y.(Z+1)] - YYYY-MM-DD header inserted. Review section content.]
-Step 3 Verify    ... ok (N tests pass, artifacts/verify-release.log written)
+Step 3 Verify    ... ok (version drift, consumed fragments and AI docs pass on the release tree)
 Step 4 Ship      ... ok (PR #<n> opened, checks green, squash-merged; RELEASE_MERGE_SHA & RELEASE_HEAD_TREE recorded)
-Step 5 Tag       ... ok (vX.Y.(Z+1) anchored to RELEASE_MERGE_SHA and pushed to origin)
+Step 5 Tag       ... ok (publication evidence proven; vX.Y.(Z+1) anchored to RELEASE_MERGE_SHA and pushed to origin)
 Step 6 Refresh   ... ok (Layer 2 cache shows only X.Y.(Z+1); Layer 1 global tool X.Y.(Z+1); verify-install-layers exit 0; pinned dnx server X.Y.(Z+1))
 
 Release vX.Y.(Z+1) cut complete.
@@ -488,7 +525,7 @@ Reminder: restart Claude Code to load the refreshed pinned server, skills, and h
 ## Distinct from related skills
 
 - **`/bump`**: version-file edits only. Does not verify, ship, tag, or reinstall. Invoked as Step 2 of this skill.
-- **`/publish-preflight`**: checklist of validations (version drift, AI docs, build/test, CHANGELOG, security versions). Overlaps Step 3 but does NOT advance past verify. Run `/publish-preflight` ad-hoc to gate readiness; `/release-cut` assumes it has already passed (or runs the superset via `verify-release.ps1`).
+- **`/publish-preflight`**: checklist of validations (version drift, AI docs, build/test, CHANGELOG, security versions). Overlaps Step 3 but does NOT advance past verify. Run `/publish-preflight` ad-hoc to gate readiness; `/release-cut` assumes it has already passed (the suite is proven by the base run and the release PR `validate`, not re-run here).
 - **`/land`**: commit + push + PR + squash-merge. No version bump, no tag, no reinstall. Invoked as Step 4 of this skill.
 - **`/update` (maintainer-local override at `.claude/skills/update/`)**: agent-executable Layer 2 plugin-cache refresh via `pwsh eng/update-claude-plugin.ps1`, plus the required Layer 1 global-tool update. **This is what Step 6 invokes.**
 - **`/roslyn-mcp:update` (shipped, plugin-namespaced)**: documents the consumer-side `/plugin marketplace update` + `/plugin install` flow and optional global-tool path.

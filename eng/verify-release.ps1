@@ -12,7 +12,12 @@ param(
     [switch]$CalibrateLinuxShardBuild,
     # Docs route (CI_POLICY.md § Docs Route Test Selection): keep every release gate, and run only
     # the test classes listed under "consumers" in eng/docs-tier-test-consumers.json.
-    [switch]$DocsTierConsumerTests
+    [switch]$DocsTierConsumerTests,
+    # Publish route (CI_POLICY.md § Release Evidence): a proof record written by
+    # eng/verify-release-evidence.ps1 -Check Publication for the checked-out commit. Every
+    # non-test release gate, the clean build and the publish/hash run; the suite does not,
+    # because the record proves it already passed on the release tree and its base.
+    [string]$ReleaseEvidencePath
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,6 +49,14 @@ if ($DocsTierConsumerTests -and ($TestShardOnly -or $TestShardCount -ne 1)) {
     # The consumer list replaces the shard plan, and the docs route has one leg that owns every
     # release gate. Neither a shard of the list nor a gate-free run of it is a defined route.
     throw 'DocsTierConsumerTests cannot be combined with TestShardOnly or a sharded test run.'
+}
+$useReleaseEvidence = $PSBoundParameters.ContainsKey('ReleaseEvidencePath')
+if ($useReleaseEvidence -and (
+    -not $NoCoverage -or -not $RequireConsumedFragments -or $TestShardOnly -or $TestShardCount -ne 1 -or
+    $ExcludeNetworkTests -or $DocsTierConsumerTests -or $CalibrateLinuxShardBuild)) {
+    # The evidence replaces exactly one shape: the unsharded publish gate. Any other selection
+    # would skip tests that no recorded proof covers.
+    throw 'ReleaseEvidencePath requires NoCoverage and RequireConsumedFragments and no shard, network or docs-tier selection.'
 }
 
 # PowerShell does not honor $ErrorActionPreference = "Stop" for native commands.
@@ -385,6 +398,51 @@ function Assert-TestResultCoversClass {
     }
 }
 
+# The record must describe the exact commit and tracked tree being built, so a record from
+# another commit, or edits made after it was written, cannot stand in for the suite.
+function Assert-ReleaseEvidence {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [string]$RepositoryRoot
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Release evidence record is missing: $Path"
+    }
+    $record = $null
+    try {
+        $record = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        $record = $null
+    }
+    if ($record -isnot [pscustomobject] -or
+        $record.PSObject.Properties['schema']?.Value -cne 'roslyn-mcp-release-evidence/1') {
+        throw "Release evidence record is not a roslyn-mcp-release-evidence/1 document: $Path"
+    }
+
+    $head = (& git -C $RepositoryRoot rev-parse 'HEAD^{commit}' 2>$null | Select-Object -Last 1)
+    $headExit = $LASTEXITCODE
+    $tree = (& git -C $RepositoryRoot rev-parse 'HEAD^{tree}' 2>$null | Select-Object -Last 1)
+    $treeExit = $LASTEXITCODE
+    $dirty = @(& git -C $RepositoryRoot status --porcelain --untracked-files=no 2>$null)
+    $statusExit = $LASTEXITCODE
+    if ($headExit -ne 0 -or $treeExit -ne 0 -or $statusExit -ne 0) {
+        throw 'Release evidence cannot be checked: the repository HEAD or status is unreadable.'
+    }
+    if ($record.PSObject.Properties['releaseSha']?.Value -cne $head -or
+        $record.PSObject.Properties['releaseTree']?.Value -cne $tree) {
+        throw "Release evidence names commit $($record.PSObject.Properties['releaseSha']?.Value), not the checked-out $head."
+    }
+    if ($dirty.Count -gt 0) {
+        throw 'Release evidence cannot cover a working tree with tracked changes.'
+    }
+    return $record
+}
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $solutionPath = Join-Path $repoRoot "RoslynMcp.slnx"
 $testProject = Join-Path $repoRoot "tests\RoslynMcp.Tests\RoslynMcp.Tests.csproj"
@@ -441,6 +499,12 @@ try {
 if ($CalibrateLinuxShardBuild) {
     Invoke-ReleaseSolutionBuild -Solution $solutionPath -BuildConfiguration Release
     return
+}
+
+$releaseEvidence = $null
+if ($useReleaseEvidence) {
+    # Checked before any gate so a wrong or stale record fails in seconds.
+    $releaseEvidence = Assert-ReleaseEvidence -Path $ReleaseEvidencePath -RepositoryRoot $repoRoot
 }
 
 $docsTierConsumerListPath = Join-Path $PSScriptRoot 'docs-tier-test-consumers.json'
@@ -517,139 +581,147 @@ if (-not $TestShardOnly) {
 
 Invoke-ReleaseSolutionBuild -Solution $solutionPath -BuildConfiguration $Configuration
 
-# Logger verbosity `minimal` emits the run summary and failure details but skips
-# the per-test "Passed X [N ms]" lines that dominated the previous console output.
-# Coverage collection adds coverlet IL-rewrite latency per test assembly (~60-90s total).
-# CI_POLICY.md treats coverage as informational — not a merge gate — so PR-time collection
-# is pure latency. `-NoCoverage` lets CI skip it on pull_request while workflow_dispatch
-# and the weekly schedule still collect for the uploaded artifact.
-#
-# --filter "TestCategory!=Benchmark" excludes the WorkspaceReadConcurrencyBenchmark
-# test, which measures wall-clock RW-lock behavior. Its docstring declares it
-# opt-in via `dotnet test --filter "TestCategory=Benchmark"` — this filter aligns
-# the default invocation with that contract.
-$testFilter = "TestCategory!=Benchmark"
-if ($ExcludeNetworkTests) {
-    # PR CI retains the fail-closed package audit while excluding every test that depends on
-    # live network state, including package-audit and restore canaries. workflow_dispatch and
-    # the weekly schedule stay unfiltered so those integration contracts run on hosted runners.
-    $testFilter += "&TestCategory!=Network"
+if ($null -ne $releaseEvidence) {
+    # Proven by the record: the release PR's full-route validate on the reviewed tree and the
+    # unsharded verify-release-base run on its base (eng/verify-release-evidence.ps1).
+    Write-Host ("Tests: not re-run; release evidence {0} proves {1} (validate run {2}, base run {3})." -f @(
+        $ReleaseEvidencePath, $releaseEvidence.releaseSha, $releaseEvidence.validateRunId, $releaseEvidence.baseRunId))
 }
-
-# A shard selects whole test classes, preserving MSTest's class-level lifecycle
-# contract while allowing independent CI jobs to run disjoint halves. The
-# unsharded default intentionally avoids a redundant all-class filter.
-$testRunId = "{0}-shard-{1}-of-{2}-{3}" -f @(
-    ($Configuration -replace '[^A-Za-z0-9_.-]', '_'),
-    ($TestShardIndex + 1),
-    $TestShardCount,
-    [Guid]::NewGuid().ToString('N'))
-$trxPath = Join-Path $testResultsDir "$testRunId.trx"
-if ($DocsTierConsumerTests) {
-    # The reviewed consumer list replaces the shard plan as the exact class filter. The planner is
-    # still the class catalog: a listed class the built assembly does not contain would otherwise
-    # be an exact filter that silently selects nothing.
-    $testAssemblyPath = Resolve-TestAssemblyPath -Project $testProject -BuildConfiguration $Configuration
-    $catalogJson = & (Join-Path $PSScriptRoot 'get-test-shard-plan.ps1') `
-        -TestAssemblyPath $testAssemblyPath `
-        -TestShardCount 1 `
-        -TestShardIndex 0
-    $discoveredClasses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($testClass in @(($catalogJson | ConvertFrom-Json).TestClasses)) {
-        [void]$discoveredClasses.Add([string]$testClass.ClassName)
-    }
-    $unknownClasses = @($docsTierConsumerClasses | Where-Object { -not $discoveredClasses.Contains($_) })
-    if ($unknownClasses.Count -gt 0) {
-        throw ("Docs-tier consumer list names test classes the built test assembly does not contain: " +
-            "$($unknownClasses -join ', '). Correct $docsTierConsumerListPath.")
+else {
+    # Logger verbosity `minimal` emits the run summary and failure details but skips
+    # the per-test "Passed X [N ms]" lines that dominated the previous console output.
+    # Coverage collection adds coverlet IL-rewrite latency per test assembly (~60-90s total).
+    # CI_POLICY.md treats coverage as informational — not a merge gate — so PR-time collection
+    # is pure latency. `-NoCoverage` lets CI skip it on pull_request while workflow_dispatch
+    # and the weekly schedule still collect for the uploaded artifact.
+    #
+    # --filter "TestCategory!=Benchmark" excludes the WorkspaceReadConcurrencyBenchmark
+    # test, which measures wall-clock RW-lock behavior. Its docstring declares it
+    # opt-in via `dotnet test --filter "TestCategory=Benchmark"` — this filter aligns
+    # the default invocation with that contract.
+    $testFilter = "TestCategory!=Benchmark"
+    if ($ExcludeNetworkTests) {
+        # PR CI retains the fail-closed package audit while excluding every test that depends on
+        # live network state, including package-audit and restore canaries. workflow_dispatch and
+        # the weekly schedule stay unfiltered so those integration contracts run on hosted runners.
+        $testFilter += "&TestCategory!=Network"
     }
 
-    $consumerFilter = (@($docsTierConsumerClasses | ForEach-Object { "ClassName=$_" })) -join '|'
-    $testFilter = "($consumerFilter)&$testFilter"
-    Write-Host ("Docs-tier consumer tests: {0} of {1} discovered classes ({2})" -f @(
-        $docsTierConsumerClasses.Count,
-        $discoveredClasses.Count,
-        $docsTierConsumerListPath))
-}
-elseif ($TestShardCount -gt 1) {
-    $testAssemblyPath = Resolve-TestAssemblyPath -Project $testProject -BuildConfiguration $Configuration
-
-    $planParameters = @{
-        TestAssemblyPath = $testAssemblyPath
-        TestShardCount = $TestShardCount
-        TestShardIndex = $TestShardIndex
-    }
-    if (-not [string]::IsNullOrWhiteSpace($HostedImage)) {
-        $planParameters.HostedImage = $HostedImage
-        $planParameters.DurationProfilePath = Join-Path $PSScriptRoot 'shard-duration-profile.json'
-    }
-    if ($PSBoundParameters.ContainsKey('ShardBuildSeconds')) {
-        $planParameters.ShardBuildSeconds = $ShardBuildSeconds
-    }
-    $planJson = & (Join-Path $PSScriptRoot 'get-test-shard-plan.ps1') @planParameters
-    $testShardPlan = $planJson | ConvertFrom-Json
-    if ($PSBoundParameters.ContainsKey('ShardBuildSeconds')) {
-        $partition = [Text.Encoding]::UTF8.GetBytes(($testShardPlan.Shards.Filter -join [char]10))
-        $partitionHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($partition))
-        Write-Host "Linux shard partition SHA-256: $partitionHash"
-    }
-    if ([string]::IsNullOrWhiteSpace($testShardPlan.SelectedFilter)) {
-        throw "Test shard $TestShardIndex produced an empty class filter."
-    }
-
-    $testFilter = "($($testShardPlan.SelectedFilter))&$testFilter"
-    $planPath = Join-Path $testResultsDir "$testRunId-plan.json"
-    $planJson | Set-Content -LiteralPath $planPath -Encoding utf8
-    Write-Host ("Test shard: {0}/{1} ({2} classes; static case weight {3})" -f @(
+    # A shard selects whole test classes, preserving MSTest's class-level lifecycle
+    # contract while allowing independent CI jobs to run disjoint halves. The
+    # unsharded default intentionally avoids a redundant all-class filter.
+    $testRunId = "{0}-shard-{1}-of-{2}-{3}" -f @(
+        ($Configuration -replace '[^A-Za-z0-9_.-]', '_'),
         ($TestShardIndex + 1),
         $TestShardCount,
-        $testShardPlan.Shards[$TestShardIndex].ClassCount,
-        $testShardPlan.Shards[$TestShardIndex].StaticCaseWeight))
-    Write-Host ("Test shard weighting: {0}; balance weight {1:N1}; profiled classes {2}; fallback classes {3}" -f @(
-        $testShardPlan.WeightingMode,
-        $testShardPlan.Shards[$TestShardIndex].BalanceWeight,
-        $testShardPlan.ProfiledClassCount,
-        $testShardPlan.FallbackClassCount))
-    Write-Host "Test shard plan: $planPath"
-}
+        [Guid]::NewGuid().ToString('N'))
+    $trxPath = Join-Path $testResultsDir "$testRunId.trx"
+    if ($DocsTierConsumerTests) {
+        # The reviewed consumer list replaces the shard plan as the exact class filter. The planner is
+        # still the class catalog: a listed class the built assembly does not contain would otherwise
+        # be an exact filter that silently selects nothing.
+        $testAssemblyPath = Resolve-TestAssemblyPath -Project $testProject -BuildConfiguration $Configuration
+        $catalogJson = & (Join-Path $PSScriptRoot 'get-test-shard-plan.ps1') `
+            -TestAssemblyPath $testAssemblyPath `
+            -TestShardCount 1 `
+            -TestShardIndex 0
+        $discoveredClasses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($testClass in @(($catalogJson | ConvertFrom-Json).TestClasses)) {
+            [void]$discoveredClasses.Add([string]$testClass.ClassName)
+        }
+        $unknownClasses = @($docsTierConsumerClasses | Where-Object { -not $discoveredClasses.Contains($_) })
+        if ($unknownClasses.Count -gt 0) {
+            throw ("Docs-tier consumer list names test classes the built test assembly does not contain: " +
+                "$($unknownClasses -join ', '). Correct $docsTierConsumerListPath.")
+        }
 
-# Microsoft.CodeAnalysis.Testing extracts ReferenceAssemblies packages beneath
-# Path.GetTempPath()/test-packages. A reused developer or agent machine can carry a
-# partially-extracted package into the next run. Give each testhost invocation a private temp
-# root so extraction state has the same lifetime as this gate, while leaving the parent
-# PowerShell process environment and every other concurrent gate untouched.
-$testTempRoot = Join-Path ([System.IO.Path]::GetTempPath()) `
-    "RoslynMcpTestRuns\$([Guid]::NewGuid().ToString('N'))"
-New-Item -ItemType Directory -Path $testTempRoot -Force | Out-Null
-Write-Host "Testhost temp root: $testTempRoot"
-$testEnvironment = @(
-    "--environment", "TEMP=$testTempRoot",
-    "--environment", "TMP=$testTempRoot",
-    "--environment", "TMPDIR=$testTempRoot"
-)
-$testResultsOutputDirectory = if ($NoCoverage) { $testResultsDir } else { $coverageDir }
-$testArguments = @(
-    'test',
-    $solutionPath,
-    '-c', $Configuration,
-    '--no-build',
-    '--nologo',
-    '-p:TestFixturesPrepared=true',
-    '--filter', $testFilter,
-    '--settings', $runSettingsPath,
-    '--results-directory', $testResultsOutputDirectory,
-    '--logger', 'console;verbosity=minimal',
-    '--logger', "trx;LogFileName=$trxPath")
-if (-not $NoCoverage) {
-    $testArguments += '--collect:XPlat Code Coverage'
-}
-$testArguments += $testEnvironment
+        $consumerFilter = (@($docsTierConsumerClasses | ForEach-Object { "ClassName=$_" })) -join '|'
+        $testFilter = "($consumerFilter)&$testFilter"
+        Write-Host ("Docs-tier consumer tests: {0} of {1} discovered classes ({2})" -f @(
+            $docsTierConsumerClasses.Count,
+            $discoveredClasses.Count,
+            $docsTierConsumerListPath))
+    }
+    elseif ($TestShardCount -gt 1) {
+        $testAssemblyPath = Resolve-TestAssemblyPath -Project $testProject -BuildConfiguration $Configuration
 
-& dotnet @testArguments
-Invoke-DotnetStep "dotnet test"
-Assert-TestResultFile -Path $trxPath
-if ($DocsTierConsumerTests) {
-    Assert-TestResultCoversClass -Path $trxPath -ClassName $docsTierConsumerClasses
+        $planParameters = @{
+            TestAssemblyPath = $testAssemblyPath
+            TestShardCount = $TestShardCount
+            TestShardIndex = $TestShardIndex
+        }
+        if (-not [string]::IsNullOrWhiteSpace($HostedImage)) {
+            $planParameters.HostedImage = $HostedImage
+            $planParameters.DurationProfilePath = Join-Path $PSScriptRoot 'shard-duration-profile.json'
+        }
+        if ($PSBoundParameters.ContainsKey('ShardBuildSeconds')) {
+            $planParameters.ShardBuildSeconds = $ShardBuildSeconds
+        }
+        $planJson = & (Join-Path $PSScriptRoot 'get-test-shard-plan.ps1') @planParameters
+        $testShardPlan = $planJson | ConvertFrom-Json
+        if ($PSBoundParameters.ContainsKey('ShardBuildSeconds')) {
+            $partition = [Text.Encoding]::UTF8.GetBytes(($testShardPlan.Shards.Filter -join [char]10))
+            $partitionHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($partition))
+            Write-Host "Linux shard partition SHA-256: $partitionHash"
+        }
+        if ([string]::IsNullOrWhiteSpace($testShardPlan.SelectedFilter)) {
+            throw "Test shard $TestShardIndex produced an empty class filter."
+        }
+
+        $testFilter = "($($testShardPlan.SelectedFilter))&$testFilter"
+        $planPath = Join-Path $testResultsDir "$testRunId-plan.json"
+        $planJson | Set-Content -LiteralPath $planPath -Encoding utf8
+        Write-Host ("Test shard: {0}/{1} ({2} classes; static case weight {3})" -f @(
+            ($TestShardIndex + 1),
+            $TestShardCount,
+            $testShardPlan.Shards[$TestShardIndex].ClassCount,
+            $testShardPlan.Shards[$TestShardIndex].StaticCaseWeight))
+        Write-Host ("Test shard weighting: {0}; balance weight {1:N1}; profiled classes {2}; fallback classes {3}" -f @(
+            $testShardPlan.WeightingMode,
+            $testShardPlan.Shards[$TestShardIndex].BalanceWeight,
+            $testShardPlan.ProfiledClassCount,
+            $testShardPlan.FallbackClassCount))
+        Write-Host "Test shard plan: $planPath"
+    }
+
+    # Microsoft.CodeAnalysis.Testing extracts ReferenceAssemblies packages beneath
+    # Path.GetTempPath()/test-packages. A reused developer or agent machine can carry a
+    # partially-extracted package into the next run. Give each testhost invocation a private temp
+    # root so extraction state has the same lifetime as this gate, while leaving the parent
+    # PowerShell process environment and every other concurrent gate untouched.
+    $testTempRoot = Join-Path ([System.IO.Path]::GetTempPath()) `
+        "RoslynMcpTestRuns\$([Guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $testTempRoot -Force | Out-Null
+    Write-Host "Testhost temp root: $testTempRoot"
+    $testEnvironment = @(
+        "--environment", "TEMP=$testTempRoot",
+        "--environment", "TMP=$testTempRoot",
+        "--environment", "TMPDIR=$testTempRoot"
+    )
+    $testResultsOutputDirectory = if ($NoCoverage) { $testResultsDir } else { $coverageDir }
+    $testArguments = @(
+        'test',
+        $solutionPath,
+        '-c', $Configuration,
+        '--no-build',
+        '--nologo',
+        '-p:TestFixturesPrepared=true',
+        '--filter', $testFilter,
+        '--settings', $runSettingsPath,
+        '--results-directory', $testResultsOutputDirectory,
+        '--logger', 'console;verbosity=minimal',
+        '--logger', "trx;LogFileName=$trxPath")
+    if (-not $NoCoverage) {
+        $testArguments += '--collect:XPlat Code Coverage'
+    }
+    $testArguments += $testEnvironment
+
+    & dotnet @testArguments
+    Invoke-DotnetStep "dotnet test"
+    Assert-TestResultFile -Path $trxPath
+    if ($DocsTierConsumerTests) {
+        Assert-TestResultCoversClass -Path $trxPath -ClassName $docsTierConsumerClasses
+    }
 }
 
 if (-not $TestShardOnly) {
@@ -680,7 +752,9 @@ if (-not $TestShardOnly) {
     Write-Host "Publish directory: $publishDir"
     Write-Host "Hash manifest: $hashManifestPath"
 }
-Write-Host "Test results (TRX): $trxPath"
+if ($null -eq $releaseEvidence) {
+    Write-Host "Test results (TRX): $trxPath"
+}
 if ($NoCoverage) {
     Write-Host "Code coverage: skipped (-NoCoverage)"
 } else {

@@ -1,0 +1,114 @@
+name: verify-release-base
+
+# Release-base proof (CI_POLICY.md § Release Evidence, operator decision D8-B condition C1).
+# Runs the unsharded publish-shape verifier once per protected-main commit: no coverage, live
+# Network tests included, Benchmark excluded by the verifier's default filter. A release may
+# tag only a bump whose exact base commit has a green run of the verify-release-base job here;
+# eng/verify-release-evidence.ps1 reads that job, never this run's conclusion alone.
+# Coverage reporting stays on ci.yml's dispatch/schedule path, separately.
+on:
+  schedule:
+    - cron: "15 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  # One proof per commit: a second dispatch for the same SHA waits, then finds the first
+  # run's proof and skips the suite.
+  group: verify-release-base-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  existing-proof:
+    name: existing-proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      proven: ${{ steps.probe.outputs.proven }}
+    steps:
+      - name: Require protected main
+        shell: bash
+        env:
+          RUN_REF: ${{ github.ref }}
+        run: |
+          if [ "$RUN_REF" != "refs/heads/main" ]; then
+            echo "verify-release-base proves protected-main commits only; got $RUN_REF." >&2
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Look for an existing proof of this commit
+        id: probe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Any failure to find a proof (none yet, or an API error) runs the suite; only a
+          # verified earlier success skips it.
+          $proven = 'false'
+          try {
+            ./eng/verify-release-evidence.ps1 -Check BaseRun -BaseSha $env:GITHUB_SHA
+            $proven = 'true'
+          }
+          catch {
+            Write-Host "No existing proof: $($_.Exception.Message)"
+          }
+          "proven=$proven" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  verify-release-base:
+    name: verify-release-base
+    needs: existing-proof
+    if: needs.existing-proof.outputs.proven != 'true'
+    runs-on: ubuntu-latest
+    # The unsharded suite took 80m16s inside a 90-minute publish job (v5.1.1). This job runs
+    # only that suite, so 120 minutes bounds a hung step without failing on suite growth.
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      # Same reason as ci.yml: the hosted Linux image caps inotify instances below what the
+      # suite's parallel workspace watchers need.
+      - name: Raise inotify limits
+        shell: bash
+        run: sudo sysctl -w fs.inotify.max_user_instances=1280 fs.inotify.max_user_watches=655360
+
+      - name: Initialize PowerShell startup cache
+        shell: bash
+        run: bash ./eng/initialize-pwsh-startup-cache.sh
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      # C1 and C3: the publish shape without -RequireConsumedFragments, which cannot pass on a
+      # base that still carries fragments; that check runs on the release tree instead.
+      - name: Verify release build (unsharded, no coverage, network)
+        shell: pwsh
+        run: ./eng/verify-release.ps1 -Configuration Release -NoCoverage
+
+      - name: Summarize test timings
+        if: always()
+        shell: pwsh
+        run: ./eng/summarize-test-results.ps1 -ResultsPath artifacts/test-results -OutputPath $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-base-test-results
+          path: artifacts/test-results
+          if-no-files-found: warn
+          retention-days: 30
