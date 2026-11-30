@@ -91,8 +91,21 @@ public sealed partial class ReleaseCutSkillContractTests
                 "RELEASE_MERGE_SHA",
                 $"Every `git tag -a` in release-cut SKILL.md must pass $RELEASE_MERGE_SHA explicitly, found: {match.Value}");
         }
+
+        var fetchMatches = GitFetchRegex().Matches(skill);
+        Assert.IsNotEmpty(fetchMatches, "Expected git fetch invocations in release-cut SKILL.md.");
+        foreach (Match match in fetchMatches)
+        {
+            StringAssert.Contains(
+                match.Value,
+                "--no-tags",
+                $"Every `git fetch` in release-cut SKILL.md must pass --no-tags so tag resume states stay isolated, found: {match.Value}");
+        }
     }
 
     [GeneratedRegex(@"git\b[^\r\n]*\btag\s+-a\b[^\r\n]*")]
     private static partial Regex GitTagAnnotatedRegex();
+
+    [GeneratedRegex(@"git\b[^`\r\n]*\bfetch\b[^`\r\n]*")]
+    private static partial Regex GitFetchRegex();
 }

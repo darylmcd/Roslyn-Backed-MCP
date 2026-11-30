@@ -147,7 +147,7 @@ finally {
 }
 ```
 
-The revision comparisons and snapshot gate run **after** `git -C $REPO_ROOT fetch origin` against `$WORKTREE`; never use a pre-fetch remote-tracking ref or the shared primary checkout as the preflight basis.
+The revision comparisons and snapshot gate run **after** `git -C $REPO_ROOT fetch --no-tags origin main` against `$WORKTREE`; never use a pre-fetch remote-tracking ref or the shared primary checkout as the preflight basis.
 
 The snapshot gate is the only non-git preflight check. It compares the `.ai-doc-audit.md` Live Surface table against the README live-surface paragraph (CI-guarded by `ReadmeSurfaceCountTests` against `ServerSurfaceCatalog`) and the shipped `skills/` directory, so it needs no Roslyn workspace load. It exists because that snapshot drifted across twelve tagged releases while its backlog row sat unpicked at Low — a prose reminder did not hold.
 
