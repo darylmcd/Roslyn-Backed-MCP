@@ -49,8 +49,31 @@ public sealed partial class ReleaseCutSkillContractTests
             skill,
             "remote-only",
             "Step 5 resume must handle fetching a matching remote-only tag locally without failing.");
+        StringAssert.Contains(
+            skill,
+            "Multiple or conflicting release candidates",
+            "Step 1 resume must fail closed when multiple/conflicting in-flight release candidates exist.");
+        StringAssert.Contains(
+            skill,
+            "Test-AllowedBumpWorktreeState",
+            "Step 1 and Step 4 must enforce cleanliness or the exact /bump file allowlist on resumed worktrees.");
+        StringAssert.Contains(
+            skill,
+            "fetch --no-tags origin main",
+            "Step 1 and Step 5 must pass --no-tags when fetching origin/main so tag resume states stay isolated.");
+        StringAssert.Contains(
+            skill,
+            "ls-remote --tags origin \"refs/tags/v$V\" \"refs/tags/v${V}^{}\"",
+            "Step 5 must run a single pinned ls-remote query before deciding tag actions.");
+        StringAssert.Contains(
+            skill,
+            "remote tag query failed",
+            "Step 5 must fail closed on non-zero ls-remote exit code rather than treating query failure as missing tag.");
+        Assert.IsFalse(
+            skill.Contains("git -C $WORKTREE add -A", StringComparison.Ordinal),
+            "Step 4 must never sweep dirty files with git add -A; only explicit verified /bump paths may be staged.");
 
-        var bumpResolveIndex = skill.IndexOf("incomplete release before bumping", StringComparison.Ordinal);
+        var bumpResolveIndex = skill.IndexOf("incomplete release candidates before bumping", StringComparison.Ordinal);
         var computeBumpIndex = skill.IndexOf("compute `$V` by bumping `$originVersion`", StringComparison.Ordinal);
         Assert.IsTrue(bumpResolveIndex >= 0 && computeBumpIndex > bumpResolveIndex,
             "Step 1 must resolve any open/merged incomplete release checkpoint before computing a new bump from origin/main.");
