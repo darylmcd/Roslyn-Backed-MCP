@@ -227,7 +227,7 @@ public sealed class PublishVersionContextTests
             "./eng/verify-publish-version-context.ps1",
             StringComparison.Ordinal);
         var verifyIndex = workflow.IndexOf(
-            "- name: Verify release build",
+            "- name: Verify release gates and build",
             StringComparison.Ordinal);
         var packIndex = workflow.IndexOf("- name: Pack NuGet package", StringComparison.Ordinal);
 
