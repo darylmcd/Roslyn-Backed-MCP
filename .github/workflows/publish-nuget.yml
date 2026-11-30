@@ -1,6 +1,8 @@
 name: publish-nuget
 
-# Triggered on version tag push, GitHub Release creation, or manual dispatch.
+# Triggered on version tag push, GitHub Release creation, or manual dispatch. Every trigger,
+# a dry run included, publishes only a commit that eng/verify-release-evidence.ps1 proves
+# (CI_POLICY.md § Release Evidence); the suite is not re-run here.
 # Authenticates to nuget.org with GitHub OIDC trusted publishing (NuGet/login exchanges the job's
 # OIDC token for a short-lived API key). Requires a nuget.org trusted-publishing policy for this
 # repo + workflow file (publish-nuget.yml, no environment) covering the Darylmcd.RoslynMcp package.
@@ -27,14 +29,15 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # Verify + pack + push runs the whole suite in one job. It took ~15 min at 4.4.0 but the suite has
-    # since outgrown that: prior three-shard Linux PR runs totaled 44-53 min, so a single job needs
-    # roughly 35-50 min. 90 min leaves headroom for suite growth and still bounds a hung step well
-    # below the 6-hour default on the release path.
-    timeout-minutes: 90
+    # Release evidence replaces the suite here (CI_POLICY.md § Release Evidence), so the job is
+    # policy gates, one clean Release build, publish/hash, pack and smoke: a few minutes. 30
+    # bounds a hung step well below the 6-hour default on the release path.
+    timeout-minutes: 30
     permissions:
+      actions: read        # release evidence: workflow runs and jobs
       contents: read
-      id-token: write   # required for NuGet/login trusted publishing (OIDC token exchange)
+      pull-requests: read  # release evidence: the pull request that landed the release commit
+      id-token: write      # required for NuGet/login trusted publishing (OIDC token exchange)
 
     steps:
       - name: Check out repository
@@ -69,12 +72,39 @@ jobs:
           PUBLISH_RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: ./eng/verify-publish-version-context.ps1 -EventName $env:PUBLISH_EVENT_NAME -RefName $env:PUBLISH_REF_NAME -ReleaseTag $env:PUBLISH_RELEASE_TAG
 
-      # -NoCoverage: the release path only validates + packs; the coverage HTML/artifact
-      # is never consumed here, so collecting it (~60-90s of coverlet IL-rewrite) is pure
-      # waste on the publish run.
-      - name: Verify release build (version drift + build + test + publish)
+      # Every trigger (tag push, release, manual dispatch, dry run) proves the checked-out
+      # commit before anything is built: it is the squash merge on main of one same-repository
+      # `release: vX.Y.Z` pull request whose reviewed head has this exact tree and a trusted
+      # green full-route validate run; its parent is a release-only base with a green
+      # verify-release-base run. A failure stops the job before NuGet authentication.
+      - name: Verify release evidence
         shell: pwsh
-        run: ./eng/verify-release.ps1 -Configuration Release -NoCoverage -RequireConsumedFragments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_EVENT_NAME: ${{ github.event_name }}
+          PUBLISH_REF_NAME: ${{ github.ref_name }}
+          PUBLISH_RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $tag = switch ($env:PUBLISH_EVENT_NAME) {
+            'push' { $env:PUBLISH_REF_NAME }
+            'release' { $env:PUBLISH_RELEASE_TAG }
+            default { '' }
+          }
+          $releaseSha = (git rev-parse 'HEAD^{commit}').Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the checked-out commit.' }
+          ./eng/verify-release-evidence.ps1 `
+            -Check Publication `
+            -ReleaseSha $releaseSha `
+            -ReleaseTag $tag `
+            -EvidencePath (Join-Path $env:RUNNER_TEMP 'release-evidence.json')
+
+      # -ReleaseEvidencePath runs every non-test release gate (including consumed-fragment and
+      # version checks on this exact tree), the clean Release build and publish/hash, and skips
+      # only the suite the evidence proves. -NoCoverage and -RequireConsumedFragments are
+      # required with it.
+      - name: Verify release gates and build (evidence replaces the suite)
+        shell: pwsh
+        run: ./eng/verify-release.ps1 -Configuration Release -NoCoverage -RequireConsumedFragments -ReleaseEvidencePath (Join-Path $env:RUNNER_TEMP 'release-evidence.json')
 
       - name: Pack NuGet package
         shell: pwsh
@@ -114,6 +144,59 @@ jobs:
             Write-Host "Verified: McpServer packageType + .mcp/server.json embed present."
           } finally {
             $zip.Dispose()
+          }
+
+      # The package must be the proven release version and must start as that version: install
+      # the packed tool from the local folder and read serverInfo from an MCP initialize.
+      - name: Smoke the packed server version
+        shell: pwsh
+        run: |
+          $evidence = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'release-evidence.json') -Raw | ConvertFrom-Json
+          $version = [string]$evidence.releaseVersion
+          $nupkg = Get-ChildItem -Path nupkg -Filter "*.nupkg" | Select-Object -First 1
+          if ($nupkg.Name -cne "Darylmcd.RoslynMcp.$version.nupkg") {
+            throw "Packed $($nupkg.Name), expected Darylmcd.RoslynMcp.$version.nupkg."
+          }
+
+          $toolPath = Join-Path $env:RUNNER_TEMP 'package-smoke'
+          dotnet tool install Darylmcd.RoslynMcp --version $version --add-source nupkg --tool-path $toolPath
+          if ($LASTEXITCODE -ne 0) { throw "Installing the packed tool failed with exit code $LASTEXITCODE." }
+
+          $start = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $toolPath 'roslynmcp'))
+          $start.RedirectStandardInput = $true
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.UseShellExecute = $false
+          $server = [System.Diagnostics.Process]::Start($start)
+          # Drain stderr concurrently so startup logging cannot fill the pipe and stall the server.
+          $stderr = $server.StandardError.ReadToEndAsync()
+          try {
+            $initialize = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"publish-smoke","version":"1.0.0"}}}'
+            $server.StandardInput.WriteLine($initialize)
+            $server.StandardInput.Flush()
+            $deadline = [DateTime]::UtcNow.AddSeconds(120)
+            $reported = $null
+            $read = $null
+            while ($null -eq $reported -and [DateTime]::UtcNow -lt $deadline) {
+              # One pending read at a time: a reader rejects a second read while one is in flight.
+              if ($null -eq $read) { $read = $server.StandardOutput.ReadLineAsync() }
+              if (-not $read.Wait([TimeSpan]::FromSeconds(5))) { continue }
+              $line = $read.Result
+              $read = $null
+              if ($null -eq $line) { throw "The packed server exited before answering initialize: $($stderr.Result)" }
+              $message = $null
+              try { $message = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+              if ($message.PSObject.Properties['id']?.Value -eq 1) { $reported = [string]$message.result.serverInfo.version }
+            }
+            if ($null -eq $reported) { throw 'The packed server did not answer initialize within 120 seconds.' }
+            if ($reported -cne $version -and $reported -cne "$version.0") {
+              throw "The packed server reports version '$reported', expected $version."
+            }
+            Write-Host "Packed server reports version $reported."
+          }
+          finally {
+            if (-not $server.HasExited) { $server.Kill($true) }
+            $server.Dispose()
           }
 
       - name: Log in to NuGet (trusted publishing)

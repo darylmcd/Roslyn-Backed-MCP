@@ -876,6 +876,110 @@ public sealed class VerifyReleaseChildScriptTests
         }
     }
 
+    [TestMethod]
+    [TestCategory("Process")]
+    public async Task VerifyRelease_ReleaseEvidenceRunsEveryNonTestGateAndOnlyForTheProvenCommitAsync()
+    {
+        // valid: every gate, build and publish run and dotnet test does not.
+        // Every other case fails before any gate or dotnet phase.
+        var cases = new (string Name, string Record, string? Tamper, string ExtraArguments, string? ExpectedText)[]
+        {
+            ("valid record for the checked-out commit", "valid", null, "-RequireConsumedFragments", null),
+            ("record for another commit", "other-sha", null, "-RequireConsumedFragments", "not the checked-out"),
+            ("record for another tree", "other-tree", null, "-RequireConsumedFragments", "not the checked-out"),
+            ("tracked edit after the record", "valid", "tracked", "-RequireConsumedFragments", "tracked changes"),
+            ("wrong schema", "schema", null, "-RequireConsumedFragments", "not a roslyn-mcp-release-evidence/1 document"),
+            ("missing record", "missing", null, "-RequireConsumedFragments", "Release evidence record is missing"),
+            ("without consumed-fragment enforcement", "valid", null, "", "requires NoCoverage and RequireConsumedFragments"),
+            ("with a network exclusion", "valid", null, "-RequireConsumedFragments -ExcludeNetworkTests", "requires NoCoverage and RequireConsumedFragments"),
+        };
+
+        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        foreach (var testCase in cases)
+        {
+            var fixtureRoot = Path.Combine(TestTempRoot.Current, nameof(VerifyReleaseChildScriptTests), Guid.NewGuid().ToString("N"));
+            try
+            {
+                var fixture = WriteFixture(repositoryRoot, fixtureRoot, new ReleaseCase(
+                    testCase.Name, FailingScript: null, FailureMode.None, RequireConsumedFragments: true, ExpectedText: null, ShouldReachDotnet: true));
+                var wrapper = Path.Combine(fixtureRoot, "verify-release-evidence-fixture.ps1");
+                await File.WriteAllTextAsync(wrapper,
+                    ". (Join-Path $PSScriptRoot 'fake-dotnet.ps1')\n" +
+                    "& (Join-Path $PSScriptRoot 'eng/verify-release.ps1') -NoCoverage " + testCase.ExtraArguments +
+                    " -ReleaseEvidencePath (Join-Path $PSScriptRoot 'release-evidence.json')\n");
+                foreach (var git in new[]
+                {
+                    new[] { "init", "--quiet" },
+                    ["config", "user.email", "fixture@example.invalid"],
+                    ["config", "user.name", "fixture"],
+                    ["config", "commit.gpgsign", "false"],
+                    ["add", "-A"],
+                    ["commit", "--quiet", "-m", "release"],
+                })
+                {
+                    var gitResult = await PwshScriptRunner.RunExecutableAsync("git", git, environment: null, fixtureRoot, TimeSpan.FromSeconds(30), description: "git");
+                    Assert.AreEqual(0, gitResult.ExitCode, gitResult.StdErr);
+                }
+
+                var head = (await PwshScriptRunner.RunExecutableAsync("git", ["rev-parse", "HEAD"], environment: null, fixtureRoot, TimeSpan.FromSeconds(30), description: "git")).StdOut.Trim();
+                var tree = (await PwshScriptRunner.RunExecutableAsync("git", ["rev-parse", "HEAD^{tree}"], environment: null, fixtureRoot, TimeSpan.FromSeconds(30), description: "git")).StdOut.Trim();
+                var record = new Dictionary<string, object>
+                {
+                    ["schema"] = testCase.Record == "schema" ? "other/1" : "roslyn-mcp-release-evidence/1",
+                    ["releaseSha"] = testCase.Record == "other-sha" ? new string('a', 40) : head,
+                    ["releaseTree"] = testCase.Record == "other-tree" ? new string('b', 40) : tree,
+                    ["validateRunId"] = 601,
+                    ["baseRunId"] = 501,
+                };
+                if (testCase.Record != "missing")
+                {
+                    await File.WriteAllTextAsync(Path.Combine(fixtureRoot, "release-evidence.json"), System.Text.Json.JsonSerializer.Serialize(record));
+                }
+                if (testCase.Tamper == "tracked")
+                {
+                    await File.AppendAllTextAsync(Path.Combine(fixtureRoot, "RoslynMcp.slnx"), "\n");
+                }
+
+                var result = await PwshScriptRunner.RunAsync(
+                    ["-NoProfile", "-File", wrapper],
+                    workingDirectory: fixtureRoot,
+                    environment: new Dictionary<string, string?>
+                    {
+                        ["ROSLYNMCP_DOTNET_SENTINEL"] = fixture.DotnetSentinelPath,
+                        ["ROSLYNMCP_DOTNET_ARGUMENTS"] = fixture.DotnetArgumentsPath,
+                    },
+                    timeout: TimeSpan.FromSeconds(60),
+                    description: "verify-release evidence fixture");
+                var output = PowerShellOutputNormalizer.Normalize(result.StdOut + result.StdErr);
+                var diagnostic = $"{testCase.Name}: exit={result.ExitCode} output={output}";
+
+                if (testCase.ExpectedText is null)
+                {
+                    Assert.AreEqual(0, result.ExitCode, diagnostic);
+                    Assert.AreEqual(0, ReadDotnetCalls(fixture, "test").Length, $"{diagnostic}: the proven suite must not re-run.");
+                    Assert.AreEqual(1, ReadDotnetCalls(fixture, "build").Length, diagnostic);
+                    Assert.AreEqual(1, ReadDotnetCalls(fixture, "publish").Length, diagnostic);
+                    var phases = await File.ReadAllTextAsync(Path.Combine(fixtureRoot, "phases.txt"));
+                    foreach (var child in _childScripts.Where(child => child.FileName != "prepare-test-fixtures.ps1"))
+                    {
+                        StringAssert.Contains(phases, child.FileName, $"{diagnostic}: every non-test gate must still run.");
+                    }
+                    StringAssert.Contains(output, "Tests: not re-run; release evidence", diagnostic);
+                    continue;
+                }
+
+                Assert.AreNotEqual(0, result.ExitCode, diagnostic);
+                StringAssert.Contains(output, testCase.ExpectedText, diagnostic);
+                Assert.IsFalse(File.Exists(fixture.DotnetSentinelPath), $"{diagnostic}: refusal must precede every dotnet phase.");
+                Assert.IsFalse(File.Exists(Path.Combine(fixtureRoot, "phases.txt")), $"{diagnostic}: refusal must precede every gate.");
+            }
+            finally
+            {
+                TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+            }
+        }
+    }
+
     private static ReleaseFixture WriteFixture(
         string repositoryRoot,
         string fixtureRoot,

@@ -65,6 +65,18 @@ Re-check trigger: re-run the collector when the shard count changes, when non-te
 - Builds Release; runs tests in a private per-invocation `TEMP`/`TMP`/`TMPDIR` with reusable MSBuild and compiler servers disabled; removes that temp root; publishes the stdio host; writes the hash manifest.
 - Preparation or license failure prevents build, tests and publication. Test and cleanup failures are aggregated, not hidden.
 - CI passes `-TestShardOnly` on non-owner legs so platform-neutral policy and publish/hash work runs once, on the artifact owner. `-DocsTierConsumerTests` keeps every step and replaces only the test filter.
+- `-ReleaseEvidencePath` (publish only, `CI_POLICY.md` § Release Evidence) checks the record against `HEAD`, its tree and a clean tracked tree before any gate, then keeps every step except `dotnet test`.
+
+## Release evidence internals (`eng/verify-release-evidence.ps1`)
+
+| Item | Value |
+|---|---|
+| API reads (`gh api`, `GH_TOKEN`) | `actions/workflows/verify-release-base.yml/runs?head_sha=`, `actions/runs/<id>/attempts/<n>/jobs`, `actions/runs?head_sha=&event=pull_request`, `commits/<sha>/pulls` |
+| Pinned names (renaming either side breaks every proof; `ReleaseEvidenceContractTests` pins both) | Job `verify-release-base`; step `Verify release build (unsharded, no coverage, network)`; PR jobs `validate`, `quality`, `sdk-floor (11.0.100)`, `validate-leg (*)` |
+| PR binding | Head SHA + head branch; GitHub empties a run's `pull_requests` after the PR merges, so that list is not used |
+| Head fetch | `refs/pull/<n>/head` into `refs/release-evidence/pull-head`; must equal the API head SHA |
+| Record schema | `roslyn-mcp-release-evidence/1`: release/base SHA and versions, tree, consumed fragments, PR, head, validate and base run id/attempt |
+| Tests | `ReleaseEvidenceContractTests` (throwaway Git repos + fake `gh`), `VerifyReleaseChildScriptTests` (proof mode), `PublishWorkflowContractTests` (step order, unconditional evidence) |
 
 ## Quality job
 

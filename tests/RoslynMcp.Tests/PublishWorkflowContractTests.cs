@@ -73,6 +73,72 @@ public sealed class PublishWorkflowContractTests
         StringAssert.Contains(workflow, "elif [ \"$PUBLISH_EVENT_NAME\" = \"workflow_dispatch\" ]; then");
     }
 
+    [TestMethod]
+    public void PublishWorkflow_ProvesReleaseEvidenceOnEveryTriggerBeforeBuildPackAndAuthentication()
+    {
+        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "publish-nuget.yml"))
+            .Replace("\r\n", "\n", StringComparison.Ordinal);
+        var publishJob = workflow[workflow.IndexOf("  publish:\n", StringComparison.Ordinal)..workflow.IndexOf("  publish-registry:\n", StringComparison.Ordinal)];
+
+        // Evidence reads need these grants; the OIDC grant for trusted publishing is unchanged.
+        StringAssert.Contains(publishJob, "      actions: read");
+        StringAssert.Contains(publishJob, "      pull-requests: read");
+        StringAssert.Contains(publishJob, "      id-token: write");
+
+        string[] order =
+        [
+            "Verify release provenance (tag matches canonical version)",
+            "Verify release evidence",
+            "Verify release gates and build (evidence replaces the suite)",
+            "Pack NuGet package",
+            "Verify package contents",
+            "Smoke the packed server version",
+            "Log in to NuGet (trusted publishing)",
+            "Push to NuGet",
+        ];
+        var positions = order.Select(name => publishJob.IndexOf($"      - name: {name}\n", StringComparison.Ordinal)).ToArray();
+        for (var i = 0; i < order.Length; i++)
+        {
+            Assert.IsTrue(positions[i] >= 0, $"Step '{order[i]}' was not found.");
+            if (i > 0)
+            {
+                Assert.IsTrue(positions[i] > positions[i - 1], $"Step '{order[i]}' must follow '{order[i - 1]}'.");
+            }
+        }
+
+        // No condition: a tag push, a release, a manual publish and a dry run all prove evidence.
+        var evidenceStep = GetStepBlock(publishJob, "Verify release evidence");
+        Assert.IsFalse(evidenceStep.Split('\n').Any(line => line.Trim().StartsWith("if: ", StringComparison.Ordinal)),
+            "Release evidence must run for every trigger.");
+        StringAssert.Contains(evidenceStep, "-Check Publication");
+        StringAssert.Contains(evidenceStep, "'push' { $env:PUBLISH_REF_NAME }");
+        StringAssert.Contains(evidenceStep, "'release' { $env:PUBLISH_RELEASE_TAG }");
+        Assert.IsFalse(evidenceStep.Split("run: |")[1].Contains("${{", StringComparison.Ordinal),
+            "Event values must reach the script through environment variables only.");
+
+        // The suite is skipped only through the proof record, and only with the publish shape.
+        var verifyStep = GetStepBlock(publishJob, "Verify release gates and build (evidence replaces the suite)");
+        StringAssert.Contains(verifyStep,
+            "./eng/verify-release.ps1 -Configuration Release -NoCoverage -RequireConsumedFragments -ReleaseEvidencePath (Join-Path $env:RUNNER_TEMP 'release-evidence.json')");
+        Assert.AreEqual(1, publishJob.Split("./eng/verify-release.ps1", StringSplitOptions.None).Length - 1,
+            "The publish job must run the verifier exactly once, in proof mode.");
+
+        var smokeStep = GetStepBlock(publishJob, "Smoke the packed server version");
+        StringAssert.Contains(smokeStep, "\"Darylmcd.RoslynMcp.$version.nupkg\"");
+        StringAssert.Contains(smokeStep, "--add-source nupkg");
+        StringAssert.Contains(smokeStep, "$message.result.serverInfo.version");
+    }
+
+    private static string GetStepBlock(string workflow, string stepName)
+    {
+        var stepMarker = $"      - name: {stepName}\n";
+        var stepStart = workflow.IndexOf(stepMarker, StringComparison.Ordinal);
+        Assert.IsTrue(stepStart >= 0, $"Workflow step '{stepName}' was not found.");
+        var nextStep = workflow.IndexOf("\n      - name:", stepStart + stepMarker.Length, StringComparison.Ordinal);
+        return workflow[stepStart..(nextStep >= 0 ? nextStep : workflow.Length)];
+    }
+
     private static string GetStepCondition(string workflow, string stepName)
     {
         var stepMarker = $"      - name: {stepName}\n";
