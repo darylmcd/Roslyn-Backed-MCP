@@ -239,6 +239,12 @@ public sealed class ReleaseEvidenceContractTests
         Directory.CreateDirectory(work);
         await GitAsync(root, "init", "--quiet", "--bare", origin);
         await GitAsync(root, "init", "--quiet", "-b", "main", work);
+
+        // Hosted Windows temp roots are deep enough that loose objects written during a push or
+        // fetch (objects/tmp_objdir-incoming-*/xx/<38 hex>) pass MAX_PATH; both repositories need
+        // long-path support because the receiving side writes those objects.
+        await GitAsync(root, "--git-dir", origin, "config", "core.longpaths", "true");
+        await GitAsync(work, "config", "core.longpaths", "true");
         await GitAsync(work, "config", "user.email", "fixture@example.invalid");
         await GitAsync(work, "config", "user.name", "fixture");
         await GitAsync(work, "config", "commit.gpgsign", "false");
