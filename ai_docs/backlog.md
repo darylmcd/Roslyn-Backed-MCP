@@ -259,6 +259,7 @@
 | `metadata-member-handle-aliased-identity` | Medium | — | **Distinguish metadata member handles across aliased overloads** — preserve bound parameter assembly identities during mint and replay. [type: bug] [source: collab review 2026-11-26] | M | items/metadata-member-handle-aliased-identity.md |
 | `atomic-file-replacement-access-metadata` | Medium | — | **Atomic file replace drops DACL/Unix mode** — six unguarded `AtomicFileWriter` overwrite callers inherit default temp access; audit callers, add platform access tests, preserve bytes/responses. [type: bug] [source: agent-collab 01M8ENT7T23EVF0ZTMMF2TDCCE seq 32] | M | items/atomic-file-replacement-access-metadata.md |
 | `fork-retained-alias-restore-access-denied` | Medium | — | **Make the retained-source alias test restore its fixture reliably on Windows** — identify the owner of the blocked rename and preserve the existing assertions. [type: test] [source: 2026-11-28 clean base full gate] | S | items/fork-retained-alias-restore-access-denied.md |
+| `update-claude-plugin-prune-race` | Medium | — | **Plugin refresh aborts before metadata when a stale cache dir vanishes mid-prune** — tolerate missing paths in the prune, never skip the metadata write; seen on the v5.2.0 cut. [type: bug] [source: release-cut 20261129] | S | items/update-claude-plugin-prune-race.md |
 
 ## Low
 
