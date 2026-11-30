@@ -28,60 +28,136 @@ The `$ARGUMENTS` parameter is the bump type: `patch`, `minor`, or `major`. If no
 
 ## Refusal conditions (check these FIRST, before any action)
 
-Refuse and report cleanly — do NOT produce a partial release — if any of the following hold:
-
-- Working tree has uncommitted changes (`git status --porcelain` non-empty). Message: "Refusing: working tree must be clean before a release cut. Commit or stash first."
-- Current branch is not `main`. Message: "Refusing: release cuts run from main. Current branch: <branch>."
-- `main` is not up-to-date with `origin/main` (after `git fetch`). Message: "Refusing: local main is behind origin/main. Run git pull --ff-only first."
+First validate `$ARGUMENTS`:
 - `$ARGUMENTS` is not one of `patch` / `minor` / `major`. Message: "Refusing: bump type must be 'patch', 'minor', or 'major'. Got: <value>."
-- `pwsh -NoProfile -File eng/verify-surface-snapshot-freshness.ps1` exits non-zero. Message: "Refusing: the .ai-doc-audit.md Live Surface snapshot has drifted from the live surface. Run /surface-audit, refresh the table, and re-date the heading first." The script prints the per-row delta; re-measure rather than hand-editing the numbers to green.
 
-All five checks run BEFORE Step 2. Emit the refusal and stop — do not proceed to any delegated skill.
+Steps 1 through 5 run inside a dedicated release worktree `$WORKTREE = Join-Path $REPO_ROOT ".worktrees/release-v$V"` cut from fresh `origin/main` (where `$REPO_ROOT = Split-Path -Parent (git rev-parse --path-format=absolute --git-common-dir)`) — never in the shared primary checkout, and without requiring branch `main` to be checked out in `$WORKTREE`. Resolve one unambiguous `$V` via the Step 1 resume checkpoint first, then create or open `$WORKTREE` and refuse — do NOT produce a partial release — if any of the following hold:
+
+- **Multiple or conflicting release candidates** exist across open `release/v*` PRs, existing `.worktrees/release-v*` worktrees, merged-but-incomplete `$originVersion` releases, or `$ARGUMENTS`. Message: "Refusing: ambiguous or conflicting release candidates (<details>). Clean up stale release PRs/worktrees before cutting."
+- **Worktree has disallowed dirty state or untracked residue**:
+  - On a **fresh cut** (pre-bump) or **resumed post-commit / post-merge** tree (`HEAD` already points to a bumped commit or merged PR): `git -C $WORKTREE status --porcelain` MUST be completely empty (and on a fresh cut, `git -C $WORKTREE rev-parse HEAD` MUST equal `git -C $WORKTREE rev-parse origin/main`). Message: "Refusing: release worktree must be clean (and at origin/main on a fresh cut)."
+  - On a **resumed pre-commit bumped tree** (Step 2 `/bump` ran, Step 4 commit has not): EVERY non-empty line in `git -C $WORKTREE status --porcelain` MUST be tracked (`??` untracked entries are always refused) and MUST belong exclusively to the allowed `/bump` change set (`Directory.Build.props`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `manifest.json`, `.claude-plugin/mcp.json`, `.claude-plugin/server.json`, `CHANGELOG.md`, or deletions under `changelog.d/*.md`; note `artifacts/` is `.gitignore`d). Any other modified/deleted/untracked entry -> STOP and refuse: "Refusing: unrelated or untracked files in release worktree (<paths>)."
+- `pwsh -NoProfile -File eng/verify-surface-snapshot-freshness.ps1` (run inside `$WORKTREE`) exits non-zero. Message: "Refusing: the .ai-doc-audit.md Live Surface snapshot has drifted from the live surface. Run /surface-audit, refresh the table, and re-date the heading first." The script prints the per-row delta; re-measure rather than hand-editing the numbers to green.
+
+All refusal checks run BEFORE Step 2. Emit the refusal and stop — do not proceed to any delegated skill.
 
 ## Checkpoints
 
-Each step records its result (stdout + exit code + any derived values like the new version string) so a re-invocation can detect completed work and skip forward. The implicit checkpoint tests per step:
+Each step records its result (stdout + exit code + derived values: `$REPO_ROOT`, `$WORKTREE`, `$V`, `$RELEASE_HEAD_SHA`, `$RELEASE_HEAD_TREE`, and `$RELEASE_MERGE_SHA`) so a re-invocation detects completed work and resumes safely even after Step 4 advances `origin/main`. Resolve existing checkpoints **before** computing a new bump from latest `origin/main`:
 
-- **Step 1 Preflight** — always re-run (cheap).
-- **Step 2 Bump** — read `Directory.Build.props`; if `<Version>` already equals the computed new version AND `CHANGELOG.md` has a `## [X.Y.Z] - YYYY-MM-DD` header for that version, skip.
-- **Step 3 Verify** — if `artifacts/verify-release.log` exists and its mtime is newer than the newest commit, skip. Otherwise re-run.
-- **Step 4 Ship** — `gh pr list --state merged --head release/vX.Y.Z --limit 1`; if a merged PR exists for the bump branch, skip.
-- **Step 5 Tag** — `git tag -l vX.Y.Z`; if the tag exists locally AND on origin (`git ls-remote --tags origin refs/tags/vX.Y.Z`), skip.
-- **Step 6 Reinstall** — run `pwsh -NoProfile -File eng/verify-install-layers.ps1`; exit 0 means both layers already track the new version, so skip. A non-zero exit names the stale layer — re-run only that layer's refresh (6a for Layer 2, 6b for Layer 1), then re-verify.
+- **Step 1 Preflight** — resolve `$REPO_ROOT` (`Split-Path -Parent (git rev-parse --path-format=absolute --git-common-dir)`), run `git -C $REPO_ROOT fetch --no-tags origin main`, and gather **all** incomplete release candidates before bumping:
+  1. Open PRs matching `^release/v(\d+\.\d+\.\d+)$` (`gh pr list --state open --search "head:release/v" --json number,headRefName,headRefOid --limit 20`);
+  2. Existing worktrees under `.worktrees/release-v*` (`git -C $REPO_ROOT worktree list --porcelain`);
+  3. Read `$originVersion` from `origin/main:Directory.Build.props` (`git -C $REPO_ROOT show origin/main:Directory.Build.props`): if a merged PR exists for `release/v$originVersion` (`gh pr list --state merged --head "release/v$originVersion" --json number,headRefName,headRefOid,mergeCommit --limit 1`), check both the single `git -C $REPO_ROOT ls-remote --tags origin "refs/tags/v$originVersion" "refs/tags/v${originVersion}^{}"` probe (checking `$LASTEXITCODE -eq 0` — refuse on remote error!) AND local `refs/tags/v$originVersion^{commit}` + `eng/verify-install-layers.ps1`. If either tag completion or Step 6 install refresh is unfinished, include `$originVersion` as an incomplete candidate.
+  Deduplicate candidate versions: if more than one distinct version exists -> **STOP and refuse**. If exactly one candidate `$candidateV` exists -> check it does not conflict with `$ARGUMENTS` (when `$candidateV -ne $originVersion`, `$candidateV` must equal `$ARGUMENTS` applied to `$originVersion`), then lock `$V = $candidateV` instead of bumping a second time.
+  Only when **zero** incomplete candidates exist does Step 1 compute `$V` by bumping `$originVersion` and create `$WORKTREE` from `origin/main`. Always run the Step 1 worktree cleanliness / allowlist verification on `$WORKTREE` before advancing.
+- **Step 2 Bump** — inside `$WORKTREE`, read `Directory.Build.props`; if `<Version>` already equals `$V` AND `CHANGELOG.md` has a `## [$V] - YYYY-MM-DD` header AND `eng/verify-version-drift.ps1` passes, skip.
+- **Step 3 Verify** — if `(Join-Path $WORKTREE "artifacts/verify-release.log")` exists and its mtime is newer than the newest commit in `$WORKTREE` (and `$WORKTREE` has no dirty post-log edits), skip. Otherwise re-run inside `$WORKTREE`.
+- **Step 4 Ship** — `gh pr list --state merged --head "release/v$V" --limit 1`; if a merged PR exists, recover `$RELEASE_HEAD_SHA` (`gh pr view $prNumber --json headRefOid --jq '.headRefOid'`), `$RELEASE_MERGE_SHA` (`gh pr view $prNumber --json mergeCommit --jq '.mergeCommit.oid'`), and `$RELEASE_HEAD_TREE` (`git -C $WORKTREE rev-parse "${RELEASE_HEAD_SHA}^{tree}"`), verify `$WORKTREE` is completely clean, then skip.
+- **Step 5 Tag** — run `git -C $WORKTREE fetch --no-tags origin main` (never implicit tag auto-fetch!), inspect local `git -C $WORKTREE rev-parse --verify --quiet "refs/tags/v${V}^{commit}"` and ONE pinned remote query `git -C $WORKTREE ls-remote --tags origin "refs/tags/v$V" "refs/tags/v${V}^{}"` (failing closed if `$LASTEXITCODE -ne 0`). Skip ONLY when BOTH exist AND BOTH peel to `$RELEASE_MERGE_SHA`. Handle **local-only** (interrupted push: skip `git tag -a` and resume push + remote peel check) and **remote-only** (fetch remote tag locally without pushing again). On **drift** (either local or remote exists for `v$V` and peels to any different commit or is non-annotated) or failed `ls-remote`, STOP and refuse — never skip on a mismatched tag, treat a query error as missing, or force-push a tag.
+- **Step 6 Reinstall** — run `pwsh -NoProfile -File eng/verify-install-layers.ps1`; exit 0 means both layers already track `$V`, so skip. A non-zero exit names the stale layer — re-run only that layer's refresh (6a for Layer 2, 6b for Layer 1), then re-verify.
 
 The probes are best-effort; when uncertain, re-run the step. Re-running `/bump` on an already-bumped repo is a no-op when all 7 files agree (verify-version-drift.ps1 short-circuits).
 
 ## Workflow
 
+Use one consistent shell (`pwsh`) and keep `$REPO_ROOT` + `$WORKTREE` explicit on every command (or enter `$WORKTREE` with `Push-Location $WORKTREE` without nesting `.worktrees/...` beneath it).
+
 ### Step 1: Preflight
 
-Run the status and branch reads in parallel, then fetch before measuring divergence:
+First validate `$ARGUMENTS`, compute `$REPO_ROOT`, and fetch `origin/main` without auto-fetching tags:
 
-```
-git status --porcelain
-git rev-parse --abbrev-ref HEAD
-git fetch origin
-git rev-list --left-right --count origin/main...HEAD
-pwsh -NoProfile -File eng/verify-surface-snapshot-freshness.ps1
+```powershell
+$REPO_ROOT = (Split-Path -Parent (git rev-parse --path-format=absolute --git-common-dir)).Trim()
+git -C $REPO_ROOT fetch --no-tags origin main
+if ($LASTEXITCODE -ne 0) { throw "Refusing: failed to fetch origin/main." }
 ```
 
-The final command is ordered after `git fetch`; never use a pre-fetch remote-tracking ref as the
-up-to-date proof.
+Resolve one unambiguous `$V` via the Step 1 resume check before computing a new bump:
+
+```powershell
+$AllowedBumpPaths = @(
+    'Directory.Build.props',
+    '.claude-plugin/plugin.json',
+    '.claude-plugin/marketplace.json',
+    'manifest.json',
+    '.claude-plugin/mcp.json',
+    '.claude-plugin/server.json',
+    'CHANGELOG.md'
+)
+
+function Test-AllowedBumpWorktreeState {
+    param([string] $Worktree, [string] $Version, [bool] $RequireClean)
+    $porcelain = @(git -C $Worktree status --porcelain --no-renames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($LASTEXITCODE -ne 0) { throw "Refusing: git status failed in $Worktree." }
+    if ($RequireClean) {
+        if ($porcelain.Count -gt 0) {
+            throw "Refusing: release worktree must be clean (found: $($porcelain -join '; '))."
+        }
+        return @()
+    }
+    if ($porcelain.Count -eq 0) { return @() }
+
+    # Pre-commit resumed dirty tree: only exact /bump version files and deletions of tracked changelog.d/*.md are allowed.
+    $stagedPaths = @()
+    foreach ($line in $porcelain) {
+        $xy = $line.Substring(0, 2)
+        $path = $line.Substring(3).Trim().Trim('"')
+        if ($xy -eq '??') {
+            throw "Refusing: untracked file '$path' is forbidden in release worktree."
+        }
+        $isDeletedFragment = ($xy -match 'D') -and ($path -match '^changelog\.d/[^/]+\.md$')
+        $isAllowedVersionFile = $AllowedBumpPaths -contains $path
+        if (-not $isAllowedVersionFile -and -not $isDeletedFragment) {
+            throw "Refusing: unrelated dirty path '$path' ($xy) in release worktree."
+        }
+        $stagedPaths += $path
+    }
+    return $stagedPaths
+}
+```
+
+1. Enumerate open `release/v*` PRs (`gh pr list --state open --search "head:release/v" ...`), existing `.worktrees/release-v*` worktrees (`git -C $REPO_ROOT worktree list --porcelain`), and merged-but-incomplete `$originVersion` releases (probing `git -C $REPO_ROOT ls-remote --tags origin "refs/tags/v$originVersion" "refs/tags/v${originVersion}^{}"` and failing immediately if `$LASTEXITCODE -ne 0`).
+   - If more than one candidate version exists -> **STOP and refuse** (ambiguous release candidates).
+   - If one candidate `$V` exists -> confirm `$ARGUMENTS` does not contradict `$V` against `$originVersion`, reuse (or recreate detached at `origin/main` if post-merge pruned) `$WORKTREE = Join-Path $REPO_ROOT ".worktrees/release-v$V"`, and enforce `Test-AllowedBumpWorktreeState`: require clean (`$RequireClean = $true`) if the PR is already merged or `HEAD` already commits `$V`, otherwise allow only the verified `/bump` allowlist (`$RequireClean = $false`).
+2. Otherwise (`0` incomplete candidates) compute `$V` from `origin/main:Directory.Build.props` (`git -C $REPO_ROOT show origin/main:Directory.Build.props` -> extract `<Version>`):
+   - `patch`: increment patch (X.Y.Z -> X.Y.(Z+1))
+   - `minor`: increment minor, reset patch (X.Y.Z -> X.(Y+1).0)
+   - `major`: increment major, reset minor and patch (X.Y.Z -> (X+1).0.0)
+   and create the dedicated worktree from fresh `origin/main` (never touch the primary checkout):
+
+```powershell
+$WORKTREE = Join-Path $REPO_ROOT ".worktrees/release-v$V"
+git -C $REPO_ROOT worktree add -b "release/v$V" $WORKTREE origin/main
+Test-AllowedBumpWorktreeState -Worktree $WORKTREE -Version $V -RequireClean $true | Out-Null
+$wtHead = (git -C $WORKTREE rev-parse HEAD).Trim()
+$orgMain = (git -C $WORKTREE rev-parse origin/main).Trim()
+if ($wtHead -ne $orgMain) { throw "Refusing: release worktree HEAD ($wtHead) != origin/main ($orgMain)." }
+```
+
+Check the snapshot gate inside `$WORKTREE`:
+
+```powershell
+Push-Location $WORKTREE
+try {
+    pwsh -NoProfile -File eng/verify-surface-snapshot-freshness.ps1
+}
+finally {
+    Pop-Location
+}
+```
+
+The revision comparisons and snapshot gate run **after** `git -C $REPO_ROOT fetch --no-tags origin main` against `$WORKTREE`; never use a pre-fetch remote-tracking ref or the shared primary checkout as the preflight basis.
 
 The snapshot gate is the only non-git preflight check. It compares the `.ai-doc-audit.md` Live Surface table against the README live-surface paragraph (CI-guarded by `ReadmeSurfaceCountTests` against `ServerSurfaceCatalog`) and the shipped `skills/` directory, so it needs no Roslyn workspace load. It exists because that snapshot drifted across twelve tagged releases while its backlog row sat unpicked at Low — a prose reminder did not hold.
 
 If any refusal condition fires, emit the refusal and STOP.
 
-Record the current version by reading `Directory.Build.props` (extract the `<Version>` value). Compute the new version from the bump type:
-- `patch`: increment patch (X.Y.Z -> X.Y.(Z+1))
-- `minor`: increment minor, reset patch (X.Y.Z -> X.(Y+1).0)
-- `major`: increment major, reset minor and patch (X.Y.Z -> (X+1).0.0)
-
-Display current -> new and the planned flow (Bump, Verify, Ship, Tag, Reinstall). No confirmation prompt — the user invoked the skill with an explicit bump type.
+Display current -> new (`$V`) and the planned flow (Bump, Verify, Ship, Tag, Reinstall). No confirmation prompt — the user invoked the skill with an explicit bump type.
 
 ### Step 2: Bump (delegate to `/bump`)
 
-Invoke the `/bump` skill with the same `$ARGUMENTS` value. That skill:
+Enter `$WORKTREE` (`Push-Location $WORKTREE`) and invoke the `/bump` skill with the same `$ARGUMENTS` value. That skill:
 - Edits all 7 version files (`Directory.Build.props`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `manifest.json`, `.claude-plugin/mcp.json`, `.claude-plugin/server.json`, `CHANGELOG.md`).
 - Prepends a `## [X.Y.Z] - YYYY-MM-DD` header to `CHANGELOG.md`.
 - Runs `eng/verify-version-drift.ps1` to confirm all 7 files agree.
@@ -93,6 +169,8 @@ After `/bump` returns, verify:
 If the CHANGELOG.md `## [Unreleased]` section had content, `/bump` moved it under the new version header. If the section was empty, remind the user: "CHANGELOG.md section is empty — fill in before Ship, or stop and explicitly revert the reviewed version-file edits." Pause for the user to review/edit before Step 3. Never discard a working tree with `git reset --hard`.
 
 ### Step 3: Verify
+
+Run from `$WORKTREE` (`Push-Location $WORKTREE` .. `Pop-Location` so `pwsh -NoProfile -File eng/...` resolves inside `$WORKTREE`):
 
 Run the cheap environment precheck before the publish gate:
 
@@ -147,56 +225,165 @@ Also run `pwsh -NoProfile -File eng/verify-ai-docs.ps1` (fast; covers shipped-sk
 
 ### Step 4: Ship (delegate to `/land`)
 
+Run `/land` from `$WORKTREE` (`Push-Location $WORKTREE` .. `Pop-Location`; never run `git -C .worktrees/...` inside `$WORKTREE`). Verify `Test-AllowedBumpWorktreeState -Worktree $WORKTREE -Version $V -RequireClean $false` before calling `/land` and pass ONLY those verified `--path` entries (never sweep unrelated dirty/untracked files with `-A`).
+
 **Contract assumed from `/land` (user-global skill at `~/.claude/skills/land/SKILL.md`, not version-pinned to this repo):**
-- Creates a release branch (convention: `release/vX.Y.Z`) if the working tree has uncommitted version-file edits.
-- Commits the 7 version-file edits plus the consumed `changelog.d/*.md` fragment deletions with message `release: vX.Y.Z` (exact casing per precedent).
+- Uses the release branch `release/v$V` (created in Step 1 for `$WORKTREE`).
+- Commits ONLY the verified `/bump` change set (the 7 version-file edits plus the consumed `changelog.d/*.md` fragment deletions, staged via explicit `--path` args — never `git add -A`) with message `release: v$V` (exact casing per precedent).
 - Pushes the branch with `-u origin`.
-- Opens a PR with title `release: vX.Y.Z`.
-- Waits for checks to go green.
-- Squash-merges with `--delete-branch`.
-- Cleans up the local branch + any worktree created by ship itself.
+- Opens a PR with title `release: v$V`.
+- Waits for checks to go green on the exact PR head `RELEASE_HEAD_SHA`.
+- Squash-merges with `--match-head-commit` against that exact CI-proven `RELEASE_HEAD_SHA`.
+- Deletes the remote branch and cleans up the release worktree/branch cleanly (close any loaded Roslyn MCP workspace first per Windows teardown discipline below).
+
+**Record exact PR head tree and merge commit (REQUIRED before Step 5):**
+1. From the CI-proven PR head (NOT an unreviewed moving `gh` query — confirm `headRefOid` equals the exact SHA passed checks):
+   ```powershell
+   $RELEASE_HEAD_SHA = (git -C $WORKTREE rev-parse HEAD).Trim()
+   $prHead = (gh pr view $prNumber --json headRefOid --jq '.headRefOid').Trim()
+   if ($prHead -ne $RELEASE_HEAD_SHA) { throw "PR head $prHead does not match verified local SHA $RELEASE_HEAD_SHA." }
+   $RELEASE_HEAD_TREE = (git -C $WORKTREE rev-parse "${RELEASE_HEAD_SHA}^{tree}").Trim()
+   ```
+2. After squash-merge completes, record `RELEASE_MERGE_SHA`:
+   ```powershell
+   $RELEASE_MERGE_SHA = (gh pr view $prNumber --json mergeCommit --jq '.mergeCommit.oid').Trim()
+   if ([string]::IsNullOrWhiteSpace($RELEASE_HEAD_TREE) -or [string]::IsNullOrWhiteSpace($RELEASE_MERGE_SHA)) {
+       throw "Refusing: missing RELEASE_HEAD_TREE or RELEASE_MERGE_SHA."
+   }
+   ```
 
 **Worktree teardown discipline (Windows).** If this release cut runs from a worktree, and the release workspace was loaded into the Roslyn MCP server during the cut, call `workspace_close(workspaceId: <id>, drainProcesses: true)` BEFORE any `git worktree remove` call. The `drainProcesses: true` flag runs `dotnet build-server shutdown` after session disposal, releasing `VBCSCompiler.exe` / `MSBuild.exe` file-system locks that would otherwise cause `Permission denied` on `git worktree remove`. Omit this step only if you are certain no MCP workspace was loaded from the worktree path.
 
-If `/land` is unavailable or its contract has drifted, fall back to the manual sequence (run from the primary repo root, not a worktree):
+If `/land` is unavailable or its contract has drifted, fall back to the manual sequence (pure PowerShell using `$WORKTREE` and running the single `gh pr merge` call from `$REPO_ROOT` per `ai_docs/workflow.md` Worktree + `gh pr merge` discipline):
 
+```powershell
+# Re-verify that every dirty path belongs exclusively to `/bump` and refuse any untracked or unrelated path.
+$explicitBumpPaths = Test-AllowedBumpWorktreeState -Worktree $WORKTREE -Version $V -RequireClean $false
+if ($explicitBumpPaths.Count -eq 0) {
+    # Resumed after Step 2 was already committed on release/v$V: verify HEAD already contains the bump commit.
+    $headProps = git -C $WORKTREE show "HEAD:Directory.Build.props"
+    if ($headProps -notmatch "<Version>\s*$([regex]::Escape($V))\s*</Version>") {
+        throw "Refusing: no bump edits to commit and HEAD does not match v$V."
+    }
+} else {
+    # Stage only the explicit allowlisted paths (git add -u handles modifications and changelog.d deletions safely).
+    git -C $WORKTREE add -u -- @explicitBumpPaths
+    if ($LASTEXITCODE -ne 0) { throw "Refusing: explicit staging failed." }
+    git -C $WORKTREE commit -m "release: v$V"
+    if ($LASTEXITCODE -ne 0) { throw "Refusing: release commit failed." }
+}
+$RELEASE_HEAD_SHA = (git -C $WORKTREE rev-parse HEAD).Trim()
+$RELEASE_HEAD_TREE = (git -C $WORKTREE rev-parse "${RELEASE_HEAD_SHA}^{tree}").Trim()
+git -C $WORKTREE push -u origin "release/v$V"
+gh pr create --title "release: v$V" --body "Version bump to $V. See CHANGELOG.md for details."
+# Wait for required checks on exact PR head $RELEASE_HEAD_SHA, then run the single merge call from $REPO_ROOT:
+Push-Location $REPO_ROOT
+try {
+    gh pr merge $prNumber --squash --match-head-commit $RELEASE_HEAD_SHA --delete-branch
+    if ($LASTEXITCODE -ne 0) { throw "gh pr merge failed." }
+}
+finally {
+    Pop-Location
+}
+$RELEASE_MERGE_SHA = (gh pr view $prNumber --json mergeCommit --jq '.mergeCommit.oid').Trim()
+if ([string]::IsNullOrWhiteSpace($RELEASE_MERGE_SHA)) { throw "Refusing: missing RELEASE_MERGE_SHA." }
 ```
-git checkout -b release/vX.Y.Z
-# /bump already produced exactly the change set to commit: the 7 version files
-# (incl. .claude-plugin/mcp.json and .claude-plugin/server.json) modified + the consumed changelog.d/*.md
-# fragment deletions. The tree was clean before the cut (refusal gate), so
-# `git add -A` stages precisely those paths — no hand-maintained list to drift.
-git add -A
-git commit -m "release: vX.Y.Z"
-git push -u origin release/vX.Y.Z
-gh pr create --title "release: vX.Y.Z" --body "Version bump to X.Y.Z. See CHANGELOG.md for details."
-gh pr merge <n> --squash --delete-branch
-git checkout main
-git fetch origin
-git pull --ff-only
-```
-
-After Ship completes: `git log -1 --format=%s` on main should show `release: vX.Y.Z (#<n>)`.
 
 ### Step 5: Tag
 
-From the primary repo root (not a worktree), on `main` synced to `origin/main`:
+Run in `$WORKTREE` via explicit `git -C $WORKTREE` from `$REPO_ROOT` (recreate a clean detached worktree at `origin/main` first if `/land` already pruned `$WORKTREE`) — never rely on implicit `HEAD` or tag in the shared primary checkout:
 
-```
-git fetch origin
-git checkout main
-git pull --ff-only
-git tag -a vX.Y.Z -m "Release X.Y.Z"
-git push origin vX.Y.Z
-```
+1. **Ensure `$WORKTREE` exists, fetch `origin/main` with `--no-tags`, and assert cleanliness + provenance/ancestry/tree refusals:**
+   ```powershell
+   git -C $REPO_ROOT fetch --no-tags origin main
+   if ($LASTEXITCODE -ne 0) { throw "Refusing: failed to fetch origin/main." }
+   if (-not (Test-Path $WORKTREE)) {
+       git -C $REPO_ROOT worktree add --detach $WORKTREE origin/main
+   }
+   git -C $WORKTREE fetch --no-tags origin main
+   if ($LASTEXITCODE -ne 0) { throw "Refusing: failed to fetch origin/main into worktree." }
+   Test-AllowedBumpWorktreeState -Worktree $WORKTREE -Version $V -RequireClean $true | Out-Null
+   if ([string]::IsNullOrWhiteSpace($RELEASE_MERGE_SHA) -or [string]::IsNullOrWhiteSpace($RELEASE_HEAD_TREE)) {
+       throw "Refusing: RELEASE_MERGE_SHA and RELEASE_HEAD_TREE must be recorded from Step 4."
+   }
+   git -C $WORKTREE merge-base --is-ancestor $RELEASE_MERGE_SHA origin/main
+   if ($LASTEXITCODE -ne 0) {
+       throw "Refusing: RELEASE_MERGE_SHA ($RELEASE_MERGE_SHA) is not an ancestor of origin/main."
+   }
+   $actualTree = (git -C $WORKTREE rev-parse "${RELEASE_MERGE_SHA}^{tree}").Trim()
+   if ($LASTEXITCODE -ne 0 -or $actualTree -ne $RELEASE_HEAD_TREE) {
+       throw "Refusing: merge commit tree '$actualTree' differs from verified PR head tree '$RELEASE_HEAD_TREE'."
+   }
+   ```
 
-Verify the tag is on origin:
+2. **Handle all five tag resume/create states (neither, local-only, remote-only, both, drift) from ONE pinned `ls-remote` snapshot:**
+   ```powershell
+   $localExists = $false
+   $localPeeled = ""
+   $localObjectType = ""
+   $null = git -C $WORKTREE rev-parse --verify --quiet "refs/tags/v$V"
+   if ($LASTEXITCODE -eq 0) {
+       $localExists = $true
+       $localObjectType = (git -C $WORKTREE cat-file -t "refs/tags/v$V").Trim()
+       $localPeeled = (git -C $WORKTREE rev-parse --verify --quiet "refs/tags/v${V}^{commit}").Trim()
+   }
 
-```
-git ls-remote --tags origin refs/tags/vX.Y.Z
-```
+   # Single pinned remote query: a non-zero exit code is a hard error, never an absent tag.
+   $lsRemoteLines = @(git -C $WORKTREE ls-remote --tags origin "refs/tags/v$V" "refs/tags/v${V}^{}")
+   if ($LASTEXITCODE -ne 0) {
+       throw "Refusing: remote tag query failed for refs/tags/v$V (exit $LASTEXITCODE)."
+   }
+   $rawRefSuffix = "`trefs/tags/v$V"
+   $peeledRefSuffix = "`trefs/tags/v${V}^{}"
+   $remoteRawLine = $lsRemoteLines | Where-Object { $_.EndsWith($rawRefSuffix, [System.StringComparison]::Ordinal) } | Select-Object -First 1
+   $remotePeeledLine = $lsRemoteLines | Where-Object { $_.EndsWith($peeledRefSuffix, [System.StringComparison]::Ordinal) } | Select-Object -First 1
+   $remoteExists = -not [string]::IsNullOrWhiteSpace($remoteRawLine)
+   $remotePeeled = if ($remotePeeledLine) { ($remotePeeledLine -split "`t")[0].Trim() } else { "" }
 
-If the tag already exists on origin (prior release-cut attempt got this far), skip. If the local and remote SHAs disagree, STOP and report — do not force-push a tag.
+   # Drift refusal: mismatch, or non-annotated local/remote tag
+   if ($localExists -and ($localObjectType -ne 'tag' -or $localPeeled -ne $RELEASE_MERGE_SHA)) {
+       throw "Refusing: local tag refs/tags/v$V (type=$localObjectType, peeled=$localPeeled) drifts from $RELEASE_MERGE_SHA."
+   }
+   if ($remoteExists -and ($remotePeeled -ne $RELEASE_MERGE_SHA)) {
+       throw "Refusing: remote tag refs/tags/v$V peels to '$remotePeeled', expected '$RELEASE_MERGE_SHA'. Do not force-push a tag."
+   }
+
+   if ($localExists -and $remoteExists) {
+       # Both exist and both peel to $RELEASE_MERGE_SHA: already complete.
+   }
+   elseif ($remoteExists) {
+       # Remote-only (peels to $RELEASE_MERGE_SHA): fetch exact remote tag object locally without pushing.
+       git -C $WORKTREE fetch --no-tags origin "refs/tags/v${V}:refs/tags/v$V"
+       if ($LASTEXITCODE -ne 0) { throw "Failed to fetch verified remote tag v$V." }
+   }
+   elseif ($localExists) {
+       # Local-only (interrupted push after explicit local tag): skip tag creation and push existing tag.
+       git -C $WORKTREE push origin "refs/tags/v$V"
+       if ($LASTEXITCODE -ne 0) { throw "Failed to push existing local tag v$V." }
+   }
+   else {
+       # Neither exists: create explicit-SHA annotated tag and push.
+       git -C $WORKTREE tag -a "v$V" $RELEASE_MERGE_SHA -m "Release $V"
+       if ($LASTEXITCODE -ne 0) { throw "Failed to create annotated tag v$V at $RELEASE_MERGE_SHA." }
+       git -C $WORKTREE push origin "refs/tags/v$V"
+       if ($LASTEXITCODE -ne 0) { throw "Failed to push tag v$V to origin." }
+   }
+   ```
+
+3. **Post-push remote peel refusal:** verify `origin` now peels `refs/tags/v$V^{}` to exact `$RELEASE_MERGE_SHA`:
+   ```powershell
+   $remoteCheckLines = @(git -C $WORKTREE ls-remote --tags origin "refs/tags/v${V}^{}")
+   if ($LASTEXITCODE -ne 0) {
+       throw "Refusing: post-push remote tag query failed for refs/tags/v$V (exit $LASTEXITCODE)."
+   }
+   $remoteCheckLine = $remoteCheckLines | Select-Object -First 1
+   $remoteCheckSha = if ($remoteCheckLine) { ($remoteCheckLine -split "`t")[0].Trim() } else { "" }
+   if ([string]::IsNullOrWhiteSpace($remoteCheckSha) -or $remoteCheckSha -ne $RELEASE_MERGE_SHA) {
+       throw "Refusing: remote tag refs/tags/v${V}^{} peeled to '$remoteCheckSha', expected '$RELEASE_MERGE_SHA'."
+   }
+   ```
+
+4. If `$WORKTREE` still exists and is no longer needed, remove it cleanly (`git -C $REPO_ROOT worktree remove $WORKTREE` after closing any Roslyn MCP workspace on it with `workspace_close(..., drainProcesses: true)`).
 
 ### Step 6: Reinstall (delegate to the maintainer-local `/update`, NOT the shipped `/roslyn-mcp:update`)
 
@@ -255,11 +442,11 @@ Display a summary:
 ```
 Release vX.Y.Z cut complete.
 
-Step 1 Preflight   ok (clean tree, on main, up-to-date)
+Step 1 Preflight   ok (clean worktree .worktrees/release-vX.Y.Z at origin/main)
 Step 2 Bump        ok (7 files -> X.Y.Z)
 Step 3 Verify      ok (N tests, artifacts/verify-release.log)
-Step 4 Ship        ok (PR #<n>, merged at <time>)
-Step 5 Tag         ok (vX.Y.Z on origin)
+Step 4 Ship        ok (PR #<n>, merged at <time>, RELEASE_MERGE_SHA=<sha>, RELEASE_HEAD_TREE=<tree>)
+Step 5 Tag         ok (vX.Y.Z -> RELEASE_MERGE_SHA on origin)
 Step 6 Refresh     ok (Layer 1 global tool + Layer 2 plugin cache both X.Y.Z; verify-install-layers exit 0; pinned dnx server reports X.Y.Z)
 
 Reminder: restart Claude Code to load the updated server pin, skills, and hooks.
@@ -279,12 +466,12 @@ Current: X.Y.Z
 New:     X.Y.(Z+1) (patch)
 Plan:    Bump -> Verify -> Ship -> Tag -> Reinstall
 
-Step 1 Preflight... ok (clean tree, on main, up-to-date with origin/main)
+Step 1 Preflight... ok (clean worktree .worktrees/release-vX.Y.Z at origin/main)
 Step 2 Bump      ... ok (Directory.Build.props, plugin.json, marketplace.json, manifest.json, mcp.json, server.json, CHANGELOG.md -> X.Y.(Z+1))
                    [CHANGELOG.md ## [X.Y.(Z+1)] - YYYY-MM-DD header inserted. Review section content.]
 Step 3 Verify    ... ok (N tests pass, artifacts/verify-release.log written)
-Step 4 Ship      ... ok (PR #<n> opened, checks green, squash-merged)
-Step 5 Tag       ... ok (vX.Y.(Z+1) pushed to origin)
+Step 4 Ship      ... ok (PR #<n> opened, checks green, squash-merged; RELEASE_MERGE_SHA & RELEASE_HEAD_TREE recorded)
+Step 5 Tag       ... ok (vX.Y.(Z+1) anchored to RELEASE_MERGE_SHA and pushed to origin)
 Step 6 Refresh   ... ok (Layer 2 cache shows only X.Y.(Z+1); Layer 1 global tool X.Y.(Z+1); verify-install-layers exit 0; pinned dnx server X.Y.(Z+1))
 
 Release vX.Y.(Z+1) cut complete.
