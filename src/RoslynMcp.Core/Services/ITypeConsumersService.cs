@@ -25,9 +25,10 @@ public interface ITypeConsumersService
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
     /// File rollup entries sorted by descending site <see cref="TypeConsumerFileRollupDto.Count"/>
-    /// then ascending <see cref="TypeConsumerFileRollupDto.FilePath"/> for deterministic ordering.
+    /// then ascending <see cref="TypeConsumerFileRollupDto.FilePath"/>, together with the total
+    /// number of file rollups before the limit.
     /// </returns>
-    Task<IReadOnlyList<TypeConsumerFileRollupDto>> FindTypeConsumersAsync(
+    Task<(IReadOnlyList<TypeConsumerFileRollupDto> Items, int TotalCount)> FindTypeConsumersAsync(
         string workspaceId,
         string typeName,
         int limit,
