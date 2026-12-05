@@ -46,6 +46,7 @@
 
 | id | pri | deps | do | size | detail |
 |----|-----|------|----|------|--------|
+| `release-evidence-git-blob-byte-fidelity` | High | — | **Preserve Git blob bytes in release evidence** — read committed version files exactly and prove the verifier still rejects non-version changes. [type: bug] [source: PR 2261 hosted Linux] | S | items/release-evidence-git-blob-byte-fidelity.md |
 
 ## Medium
 
@@ -253,6 +254,8 @@
 | `fork-retained-alias-restore-access-denied` | Medium | — | **Make the retained-source alias test restore its fixture reliably on Windows** — identify the owner of the blocked rename and preserve the existing assertions. [type: test] [source: 2026-11-28 clean base full gate] | S | items/fork-retained-alias-restore-access-denied.md |
 | `update-claude-plugin-prune-race` | Medium | — | **Plugin refresh aborts before metadata when a stale cache dir vanishes mid-prune** — tolerate missing paths in the prune, never skip the metadata write; seen on the v5.2.0 cut. [type: bug] [source: release-cut 20261129] | S | items/update-claude-plugin-prune-race.md |
 | `project-diagnostics-error-only-aggregate-completeness` | Medium | — | **Keep diagnostic aggregates complete under Error filtering** — preserve scope totals and prevent incomplete analyzer populations from seeding the raw cache. [type: bug] [source: remediation 2026-12-04] | M | items/project-diagnostics-error-only-aggregate-completeness.md |
+| `interface-preview-link-repin-refusal-detail` | Medium | cross-project-public-refusals-echo-input | **Remove linked-preview refusal details** — redact source paths and request-derived names in interface reconciliation and re-pinning, with ADR and wire proof. [type: bug] [source: remediation 2026-12-05] | M | items/interface-preview-link-repin-refusal-detail.md |
+| `linked-preview-diff-refusal-filename` | Medium | cross-project-public-refusals-echo-input | **Omit divergent preview filenames** — remove the published basename from shared diff refusals, with stable dual-era evidence, ADR and migration. [type: bug] [source: remediation 2026-12-05] | S | items/linked-preview-diff-refusal-filename.md |
 
 ## Low
 
