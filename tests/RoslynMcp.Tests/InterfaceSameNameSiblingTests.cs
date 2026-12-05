@@ -321,7 +321,11 @@ public sealed class InterfaceSameNameSiblingTests : InterfaceRouteTestBase
         Assert.IsFalse(InterfacePreviewCompilationGate.SiblingRemedy.Contains("replaceUsages", StringComparison.Ordinal),
             "without replaceUsages the remedy must not blame it");
         Assert.IsFalse(InterfacePreviewCompilationGate.LinkedCopyRemedy.Contains("replaceUsages", StringComparison.Ordinal));
-        Assert.ThrowsExactly<InvalidOperationException>(() => InterfacePreviewCompilationGate.RemedyFor(false, false, false));
+        var projection = InterfacePreviewCompilationGate.RemedyFor(false, false, false);
+        StringAssert.Contains(projection, "select members that can be declared in an interface in the source project");
+        Assert.IsFalse(projection.Contains("replaceUsages", StringComparison.Ordinal));
+        Assert.IsFalse(projection.Contains("choose a different interface name", StringComparison.Ordinal));
+        Assert.IsFalse(projection.Contains("linked", StringComparison.Ordinal));
     }
 
     [TestMethod]
