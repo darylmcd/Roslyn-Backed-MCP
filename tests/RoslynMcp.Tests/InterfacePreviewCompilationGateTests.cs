@@ -283,12 +283,21 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
         var stores = new CompositePreviewStore();
         var orchestrator = new ExtractAndWireOrchestrator(WorkspaceManager, stores,
             CrossProjectRefactoringService, new UnmappedRegistrationService(unmappedPath));
+        var baseline = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var version = WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId);
 
         var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             orchestrator.PreviewExtractAndWireInterfaceAsync(workspace.WorkspaceId, sourcePath, "RefService",
                 "IRefService", "Contracts", true, CancellationToken.None));
         StringAssert.Contains(error.Message, "not mapped");
+        Assert.IsNull(error.InnerException);
+        Assert.AreSame(baseline, WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+        Assert.AreEqual(version, WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId));
+        Assert.HasCount(0, ((TrackingPreviewStore)PreviewStore).GetRedeemableTokens(workspace.WorkspaceId));
         Assert.AreEqual(registration, await File.ReadAllTextAsync(unmappedPath));
+        Assert.IsFalse(File.Exists(workspace.GetPath("Contracts", "IRefService.cs")));
+        Assert.IsFalse(error.Message.Contains("Unmapped.cs", StringComparison.Ordinal), error.Message);
+        StringAssert.Contains(error.Message, "Include");
     }
 
     [TestMethod]

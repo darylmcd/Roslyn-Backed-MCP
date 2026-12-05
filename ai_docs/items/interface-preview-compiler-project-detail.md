@@ -1,6 +1,6 @@
 # interface-preview-compiler-project-detail — Remove project names from public compiler refusals
 
-**row:** `interface-preview-compiler-project-detail` · **pri:** `Medium` · **size:** `S` · **deps:** `cross-project-public-refusals-echo-input`
+**row:** `interface-preview-compiler-project-detail` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 
@@ -20,10 +20,10 @@
 
 ## Context
 
-- Dependency: land `cross-project-public-refusals-echo-input` first. That change removes free-text public caller detail from cross-project and extract-and-wire refusal emitters; this row changes the distinct compiler-diagnostic presentation contract.
+- Prerequisite satisfied by #2271. It removed free-text public caller detail from cross-project and extract-and-wire refusal emitters. This item covers the separate compiler-diagnostic presentation contract.
 
 ## Notes
 
-5.x screen at d9e2b3ff. The three current consumers are experimental, but ADR 0038 mandates each affected project name and this row requires the deferred cross-project refusal migration. Reopen the chain at the next operator-approved major. Revalidate the public contract and cover both raw protocol eras when superseding the ADR.
+Historical 5.x screen at d9e2b3ff, superseded by the 2026-11-20 decision below. The three current consumers are experimental, but ADR 0038 mandates each affected project name and this row requires the deferred cross-project refusal migration. Reopen the chain at the next operator-approved major. Revalidate the public contract and cover both raw protocol eras when superseding the ADR.
 
 Operator decision 2026-11-20: its dep cross-project-public-refusals-echo-input is unparked as a 5.x security correction; this row follows it in 5.x under the same rule (ADR 0038 supersession and migration note still required).
