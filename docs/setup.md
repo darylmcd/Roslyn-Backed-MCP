@@ -183,12 +183,12 @@ which is the fail-closed case above. Rationale and full detail:
 ## MCP Registry
 
 The server is published to the official [MCP Registry](https://registry.modelcontextprotocol.io/)
-under the name **`io.github.darylmcd/roslyn-mcp`**. MCP-Registry-aware clients, and the downstream
+under the name **`io.github.sight-picture/roslyn-mcp`**. MCP-Registry-aware clients, and the downstream
 catalogs that mirror the registry (the GitHub MCP Registry, the VS Code and Visual Studio MCP
 galleries, and aggregators), can discover and install the server by name.
 
 Manifest: [`.claude-plugin/server.json`](../.claude-plugin/server.json) (name
-`io.github.darylmcd/roslyn-mcp`, NuGet package `Darylmcd.RoslynMcp`, runtime `dnx`). Every release
+`io.github.sight-picture/roslyn-mcp`, NuGet package `Darylmcd.RoslynMcp`, runtime `dnx`). Every release
 tag republishes it automatically via the `publish-nuget` workflow using GitHub OIDC. You can also
 install directly, without a registry-aware client, through the global tool or the Claude Code plugin.
 
@@ -211,7 +211,7 @@ The server is also packaged as a **Claude Code plugin** with bundled skills and 
 
 | Form | Config or source | Command(s) | Notes |
 |------|------------------|------------|-------|
-| Plugin marketplace install | `.claude-plugin/marketplace.json` | `/plugin marketplace add darylmcd/Roslyn-Backed-MCP` then `/plugin install roslyn-mcp@roslyn-mcp-marketplace` | Installs 32 skills, hooks, and an exact-version `dnx` launcher. Requires .NET 10 SDK 10.0.100+ and NuGet access on first launch; no global `roslynmcp` shim is required. |
+| Plugin marketplace install | `.claude-plugin/marketplace.json` | `/plugin marketplace add sight-picture/Roslyn-Backed-MCP` then `/plugin install roslyn-mcp@roslyn-mcp-marketplace` | Installs 32 skills, hooks, and an exact-version `dnx` launcher. Requires .NET 10 SDK 10.0.100+ and NuGet access on first launch; no global `roslynmcp` shim is required. |
 | Plugin local dev | `.claude-plugin/plugin.json`, `skills/`, `hooks/` | `claude --plugin-dir /path/to/Roslyn-Backed-MCP` | Load plugin from local checkout for testing. |
 | Plugin validation | `.claude-plugin/` | `claude plugin validate .` | Validates plugin and marketplace manifests. |
 

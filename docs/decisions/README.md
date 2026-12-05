@@ -2,7 +2,7 @@
 
 Architecture decision records (ADRs) for breaking, compatibility, and security decisions on the public surface. Breaking changes require an ADR here plus a `CHANGELOG.md` migration note (see [release-policy.md](../release-policy.md)).
 
-Numbering runs 0001 to 0047 with 39 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
+Numbering runs 0001 to 0048 with 40 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
 
 | File | Purpose | Status |
 |------|---------|--------|
@@ -45,3 +45,4 @@ Numbering runs 0001 to 0047 with 39 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0045](0045-constructed-named-type-symbol-handle.md) | Preserve exact constructed named-type identity in opaque symbol handles | Accepted 2026-11-26 |
 | [0046](0046-method-owned-constructed-type-symbol-handle.md) | Method-owned constructed type handles, exact logical-slot identity and downgrade behavior | Accepted 2026-11-26 |
 | [0047](0047-remove-client-roots-narrowing.md) | Remove client-advertised MCP Roots narrowing; `ROSLYNMCP_SANCTIONED_ROOTS` is sole boundary | Accepted 2026-11-29 |
+| [0048](0048-transfer-repository-to-sight-picture-org.md) | Repository moves to the `sight-picture` org; registry namespace becomes `io.github.sight-picture/*`, NuGet id unchanged | Accepted 2026-12-04 |

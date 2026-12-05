@@ -21,6 +21,6 @@ Remaining after PR 2172: bullets 1 and 3 need the refreshed plugin. Run `/roslyn
 
 ## Notes
 
-PR https://github.com/darylmcd/Roslyn-Backed-MCP/pull/2172 merged at head 96629cae lineage (origin/main 0187324b): mechanism decided and shipped; pri lowered High -> Medium because only live verification (after /roslyn-mcp:update) remains; row stays open for that.
+PR https://github.com/sight-picture/Roslyn-Backed-MCP/pull/2172 merged at head 96629cae lineage (origin/main 0187324b): mechanism decided and shipped; pri lowered High -> Medium because only live verification (after /roslyn-mcp:update) remains; row stays open for that.
 
 Correction to the note above: PR 2172 merge commit is 0187324b (merged 2026-11-20T23:21:04Z).

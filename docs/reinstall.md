@@ -102,7 +102,7 @@ you type prompts to the assistant.
 **First-time install:**
 
 ```text
-/plugin marketplace add darylmcd/Roslyn-Backed-MCP
+/plugin marketplace add sight-picture/Roslyn-Backed-MCP
 /plugin install roslyn-mcp@roslyn-mcp-marketplace
 ```
 
@@ -116,7 +116,7 @@ you type prompts to the assistant.
 What each command does:
 
 - `/plugin marketplace update` re-fetches the marketplace's git repo
-  (`darylmcd/Roslyn-Backed-MCP`) into
+  (`sight-picture/Roslyn-Backed-MCP`) into
   `~/.claude/plugins/marketplaces/roslyn-mcp-marketplace/`.
 - `/plugin install` re-clones the plugin contents into the cache directory
   and rewrites `~/.claude/plugins/installed_plugins.json` with the new commit
@@ -128,7 +128,7 @@ doesn't have the plugin slash-command parser. Use **Option A** instead.
 ## Full sequence after a code change
 
 1. **Push your change to GitHub `main`.** The plugin marketplace only sees commits that are
-   on `main` of `darylmcd/Roslyn-Backed-MCP` — local-only changes are invisible
+   on `main` of `sight-picture/Roslyn-Backed-MCP` — local-only changes are invisible
    to the marketplace. Use `/land` (or your normal PR + merge flow) first.
 2. **Optional: rebuild the standalone global tool** when you use Option A:
 

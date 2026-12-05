@@ -71,7 +71,7 @@ $expectedImage = '"{0}\actions-runner\bin\RunnerService.exe"' -f $env:USERPROFIL
 $originalRunnerRoot = Join-Path $env:USERPROFILE 'actions-runner'
 $quarantineRoot = Join-Path $env:USERPROFILE 'actions-runner.retired-20260824'
 
-$runnerInventory = gh api repos/darylmcd/Roslyn-Backed-MCP/actions/runners | ConvertFrom-Json
+$runnerInventory = gh api repos/sight-picture/Roslyn-Backed-MCP/actions/runners | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or $runnerInventory.total_count -ne 0) {
     throw 'Repository runner inventory is not verifiably empty.'
 }

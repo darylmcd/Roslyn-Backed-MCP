@@ -102,7 +102,7 @@ def main():
         fix = (extract_section(body, 'Proposed fix')
                or extract_section(body, 'Proposed Fix') or '')
 
-        url = f'https://github.com/darylmcd/Roslyn-Backed-MCP/issues/{n}'
+        url = f'https://github.com/sight-picture/Roslyn-Backed-MCP/issues/{n}'
         parts = [f'[gh #{n}]({url}): {collapse(finding, 350)}']
         if fix:
             parts.append(f'Fix: {collapse(fix, 300)}')
@@ -126,7 +126,7 @@ def main():
     # Hard-coded aggregator rows for the two firewallanalyzer polish-list issues
     rows_flat['Medium'].append(
         '| `firewallanalyzer-p2-polish-aggregate-20260516` | Medium | none | '
-        '[gh #768](https://github.com/darylmcd/Roslyn-Backed-MCP/issues/768): '
+        '[gh #768](https://github.com/sight-picture/Roslyn-Backed-MCP/issues/768): '
         'Aggregator row - 11 P2 findings from the 2026-05-16 firewallanalyzer surface-test '
         '(sections 13.3, 13.9-13.18). Each finding is independent and should be split '
         'into its own row when a maintainer claims it; this row tracks intake-completeness only. '
@@ -141,7 +141,7 @@ def main():
     )
     rows_flat['Low'].append(
         '| `firewallanalyzer-p3-polish-aggregate-20260516` | Low | none | '
-        '[gh #769](https://github.com/darylmcd/Roslyn-Backed-MCP/issues/769): '
+        '[gh #769](https://github.com/sight-picture/Roslyn-Backed-MCP/issues/769): '
         'Aggregator row - 8 P3 cosmetic/UX/docs-gap findings from the 2026-05-16 firewallanalyzer '
         'surface-test (sections 13.19-13.26). Each finding is independent and should be split '
         'into its own row when a maintainer claims it; this row tracks intake-completeness only. '

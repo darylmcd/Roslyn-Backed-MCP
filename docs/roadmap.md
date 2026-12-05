@@ -87,7 +87,7 @@ Delivered:
 - `.claude-plugin/plugin.json` and `marketplace.json` for distribution via GitHub
 - 32 bundled skills spanning analysis, refactoring, search, testing, workspace/session, documentation, and release workflows
 - PostToolUse hooks: compile-check reminder after applies and a server-update notice after `server_info`
-- MCP Registry publication as `io.github.darylmcd/roslyn-mcp` (manifest `.claude-plugin/server.json`, republished by the `publish-nuget` workflow on each release tag)
+- MCP Registry publication as `io.github.sight-picture/roslyn-mcp` (manifest `.claude-plugin/server.json`, republished by the `publish-nuget` workflow on each release tag)
 
 Future direction:
 

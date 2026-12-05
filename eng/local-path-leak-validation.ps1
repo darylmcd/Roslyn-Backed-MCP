@@ -62,7 +62,7 @@ function Get-LocalPathLeakIssue {
         'Join-Path $env:USERPROFILE ''actions-runner''',
         '/home/runner/work/Repo/Repo',
         '~/.claude/scripts/backlog.mjs',
-        'https://github.com/darylmcd/Roslyn-Backed-MCP'
+        'https://github.com/sight-picture/Roslyn-Backed-MCP'
     )
     foreach ($sample in $mustReject) {
         if (-not (Test-LocalPathLeak -Text $sample)) {
