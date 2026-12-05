@@ -373,11 +373,12 @@ public sealed class HookConfigurationTests
 
     private static void AssertMatcherCoversRoslynPrefixes(string matcher, string toolName)
     {
-        Assert.IsTrue(Regex.IsMatch($"{BareRoslynPrefix}{toolName}", matcher),
+        var anchoredMatcher = $"^(?:{matcher})$";
+        Assert.IsTrue(Regex.IsMatch($"{BareRoslynPrefix}{toolName}", anchoredMatcher),
             $"Matcher '{matcher}' must cover the bare Roslyn prefix for {toolName}.");
-        Assert.IsTrue(Regex.IsMatch($"{PluginRoslynPrefix}{toolName}", matcher),
+        Assert.IsTrue(Regex.IsMatch($"{PluginRoslynPrefix}{toolName}", anchoredMatcher),
             $"Matcher '{matcher}' must cover the marketplace-plugin Roslyn prefix for {toolName}.");
-        Assert.IsFalse(Regex.IsMatch($"mcp__other__{toolName}", matcher),
+        Assert.IsFalse(Regex.IsMatch($"mcp__other__{toolName}", anchoredMatcher),
             $"Matcher '{matcher}' must not widen to unrelated MCP servers.");
     }
 
@@ -402,7 +403,7 @@ public sealed class HookConfigurationTests
     }
 
     private static JsonElement FindEntryByMatcher(IReadOnlyList<JsonElement> entries, string toolName)
-        => entries.Single(entry => Regex.IsMatch($"{PluginRoslynPrefix}{toolName}", GetMatcher(entry)));
+        => entries.Single(entry => Regex.IsMatch($"{PluginRoslynPrefix}{toolName}", $"^(?:{GetMatcher(entry)})$"));
 
     private static async Task<GuardResult> RunHookCommandAsync(string command)
     {
