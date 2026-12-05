@@ -18,3 +18,7 @@
 
 - L1, pre-existing, P2, I5. At `58e9ff21`, the physical-group guard interpolates `Path.GetFileName` into a marked public exception whenever valid loaded copies have different before/after pairs. The helper fixture creates that state deterministically.
 - `bulk_replace_type_preview` and `preview_code_action` are stable candidate producers; exact public reach remains a qualification check. Cross-project move, interface extraction, dependency inversion and standalone interface extraction also invoke the shared diff helper.
+
+## Notes
+
+Base wire witness at 5cc46089-equivalent production sources (release verifier repair build a275a7e2 changed only eng, tests, and changelog). In both 2025-11-25 and 2026-07-28, a real three-project solution linked the same Shared.cs into two projects with opposite compilation constants. The stable catalog route bulk_replace_type_preview on the default advertised profile returned InvalidOperation / InvalidOperationException, no token or structured content, and named Shared.cs in the divergent preview diff message. Identical conditional selection returned one physical-file preview in both eras. The lean stable-only profile did not advertise this preview route; the default catalog did. This proves base stable caller reach. Before shipping any repair, repeat on its exact head and compare the complete raw envelope, reason, success control, tokens and categories. Follow Rule 2 with ADR and migration.
