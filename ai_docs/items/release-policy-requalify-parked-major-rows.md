@@ -1,6 +1,6 @@
 # release-policy-requalify-parked-major-rows — Re-qualify rows still parked as major-only against Rule 1 / Rule 2
 
-**row:** `release-policy-requalify-parked-major-rows` · **pri:** `Medium` · **size:** `S` · **verified:** `96629cae1d46b5daac93e90539ff5bc624f57daa`
+**row:** `release-policy-requalify-parked-major-rows` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 
@@ -31,10 +31,12 @@ Each citation below must be re-qualified against `docs/release-policy.md` § Cor
 - [ ] `ai_docs/items/not-found-metadata-only-message-classification.md:22`.
 - [ ] `ai_docs/items/cross-project-type-name-first-match.md:15`.
 - [ ] `ai_docs/items/rebase-changed-document-silent-drop.md:20-26` and `ai_docs/items/undo-reload-failure-reports-success.md:33-39` (Excluded 2026-11-10 "current-major-only" blocks; the 2026-11-20 unpark notes sit below them).
-- [ ] Remove the stale "must first amend docs/release-policy.md:24-29" note, now satisfied by ADR 0041: `ai_docs/items/cross-project-public-refusals-echo-input.md:30`, `ai_docs/items/native-test-filter-public-projection.md:24`, `ai_docs/items/executed-log-line-leaks-filter-and-paths.md:28`; also reconcile the "ship in the next major" wording at `ai_docs/items/executed-log-line-leaks-filter-and-paths.md:14,26`.
+- [ ] Remove the stale "must first amend docs/release-policy.md:24-29" note, now satisfied by ADR 0041: `ai_docs/items/native-test-filter-public-projection.md:24`, `ai_docs/items/executed-log-line-leaks-filter-and-paths.md:28`; also reconcile the "ship in the next major" wording at `ai_docs/items/executed-log-line-leaks-filter-and-paths.md:14,26`.
 - [ ] Re-run `rg -n "next major|major-only|release-policy.md:24" ai_docs/backlog.md ai_docs/items` after the edits; any remaining hit carries Rule 1 / Rule 2 evidence or is removed.
 
 ## Evidence
+
+- The cross-project public-refusal row shipped in #2271. ADR 0049 records its 5.x Rule 2 qualification and supersedes the old prerequisite note in the closed row.
 
 - PR 2168 merged `docs/release-policy.md` § Corrections And Security Removals and `docs/decisions/0041-stable-corrections-and-security-exception.md`; the citations above predate it and still assert that corrections and security removals need a major.
 - The list is the output of `rg -n "next major|major-only|release-policy.md:2[4-9]" ai_docs/backlog.md ai_docs/items` at 96629cae, minus rows the 2026-11-20 operator decision already unparked.

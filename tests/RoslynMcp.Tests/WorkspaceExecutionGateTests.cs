@@ -3,6 +3,7 @@ using Microsoft.Extensions.Time.Testing;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -54,23 +55,44 @@ public class WorkspaceExecutionGateTests
     [TestMethod]
     public async Task Dispose_RejectsDelayedChildOfCompletedGateInvocation()
     {
-        var gate = CreateGate();
+        await using var gate = CreateGate();
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task<int>? inheritedCall = null;
-        await gate.RunReadAsync(WorkspaceA, _ =>
-        {
-            inheritedCall = StartChildAsync();
-            return Task.FromResult(0);
-        }, CancellationToken.None);
+        await RunDelayedChildScenarioAsync(gate, resume, probe: null);
+    }
 
-        gate.Dispose();
-        resume.SetResult();
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => inheritedCall!);
+    private static async Task RunDelayedChildScenarioAsync(
+        WorkspaceExecutionGate gate, TaskCompletionSource resume, GateScenarioProbe? probe)
+    {
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                Task<int>? inheritedCall = null;
+                await gate.RunReadAsync(WorkspaceA, _ =>
+                {
+                    inheritedCall = StartChildAsync();
+                    own(ObserveRejectionAsync(inheritedCall));
+                    probe?.Observe(inheritedCall);
+                    return Task.FromResult(0);
+                }, owner);
+
+                probe?.BeforeAssertion?.Invoke(1);
+                gate.Dispose();
+                resume.SetResult();
+                // The test explicitly observes the expected rejection.
+                await Assert.ThrowsAsync<ObjectDisposedException>(() => inheritedCall!);
+            },
+            () => resume.TrySetResult());
 
         async Task<int> StartChildAsync()
         {
             await resume.Task;
             return await gate.RunReadAsync(WorkspaceB, _ => Task.FromResult(1), CancellationToken.None);
+        }
+
+        static async Task ObserveRejectionAsync(Task<int> child)
+        {
+            try { await child; }
+            catch (ObjectDisposedException) { /* This scenario expects the delayed child to be rejected. */ }
         }
     }
 
@@ -241,16 +263,22 @@ public class WorkspaceExecutionGateTests
         await using var gate = new WorkspaceExecutionGate(
             new ExecutionGateOptions { OnStale = StalenessPolicy.AutoReload }, manager);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task<int>? captured = null;
-        await gate.RunReadAsync(WorkspaceA, _ =>
-        {
-            captured = ReadAfterParentAsync();
-            return Task.FromResult(0);
-        }, CancellationToken.None);
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                Task<int>? captured = null;
+                await gate.RunReadAsync(WorkspaceA, _ =>
+                {
+                    captured = ReadAfterParentAsync();
+                    own(captured);
+                    return Task.FromResult(0);
+                }, owner);
 
-        manager.MarkStale(WorkspaceA);
-        resume.SetResult();
-        Assert.AreEqual(1, await captured!);
+                manager.MarkStale(WorkspaceA);
+                resume.SetResult();
+                Assert.AreEqual(1, await captured!);
+            },
+            () => resume.TrySetResult());
 
         async Task<int> ReadAfterParentAsync()
         {
@@ -262,23 +290,30 @@ public class WorkspaceExecutionGateTests
     [TestMethod]
     public async Task Dispose_AllowsDelayedChildOfLiveOuterAndCompletedInner()
     {
-        var gate = CreateGate();
+        await using var gate = CreateGate();
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var result = await gate.RunLoadGateAsync(async ct =>
-        {
-            Task<int>? child = null;
-            await gate.RunReadAsync(WorkspaceA, _ =>
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
             {
-                child = StartChildAsync();
-                return Task.FromResult(0);
-            }, ct);
-            gate.Dispose();
-            resume.SetResult();
-            return await child!;
-        }, CancellationToken.None);
+                var outer = gate.RunLoadGateAsync(async ct =>
+                {
+                    Task<int>? child = null;
+                    await gate.RunReadAsync(WorkspaceA, _ =>
+                    {
+                        child = StartChildAsync();
+                        own(child);
+                        return Task.FromResult(0);
+                    }, ct);
+                    gate.Dispose();
+                    resume.SetResult();
+                    return await child!;
+                }, owner);
+                own(outer);
 
-        Assert.AreEqual(9, result);
-        await gate.DisposeAsync();
+                Assert.AreEqual(9, await outer);
+                await gate.DisposeAsync();
+            },
+            () => resume.TrySetResult());
 
         async Task<int> StartChildAsync()
         {
@@ -315,179 +350,239 @@ public class WorkspaceExecutionGateTests
     [TestMethod]
     public async Task RunReadAsync_TwoConcurrentReads_RunInParallel()
     {
-        var gate = CreateGate();
+        await using var gate = CreateGate();
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await RunConcurrentReadScenarioAsync(gate, releaseFirst, probe: null);
+    }
+
+    private static async Task RunConcurrentReadScenarioAsync(
+        WorkspaceExecutionGate gate, TaskCompletionSource releaseFirst, GateScenarioProbe? probe)
+    {
         var tracker = new ConcurrencyTracker();
 
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var first = gate.RunReadAsync(WorkspaceA, async ct =>
-        {
-            tracker.Enter();
-            firstStarted.SetResult();
-            await releaseFirst.Task.WaitAsync(ct);
-            tracker.Leave();
-            return 1;
-        }, CancellationToken.None);
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var first = gate.RunReadAsync(WorkspaceA, async ct =>
+                {
+                    tracker.Enter();
+                    firstStarted.SetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                    tracker.Leave();
+                    return 1;
+                }, owner);
+                own(first);
+                probe?.Observe(first);
 
-        await firstStarted.Task;
+                await firstStarted.Task;
 
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var second = gate.RunReadAsync(WorkspaceA, async ct =>
-        {
-            tracker.Enter();
-            secondStarted.SetResult();
-            tracker.Leave();
-            return 2;
-        }, CancellationToken.None);
+                var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var second = gate.RunReadAsync(WorkspaceA, async ct =>
+                {
+                    tracker.Enter();
+                    if (probe?.HoldSecond is { } hold) await hold(ct);
+                    secondStarted.SetResult();
+                    tracker.Leave();
+                    return 2;
+                }, owner);
+                own(second);
+                probe?.Observe(second);
 
-        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.AreEqual(2, tracker.MaxConcurrent, "Two concurrent reads should overlap under the per-workspace RW lock.");
+                await WaitForScenarioAsync(secondStarted.Task, TimeSpan.FromSeconds(5), probe);
+                Assert.AreEqual(2, tracker.MaxConcurrent, "Two concurrent reads should overlap under the per-workspace RW lock.");
 
-        releaseFirst.SetResult();
-        await Task.WhenAll(first, second);
+                releaseFirst.SetResult();
+                await Task.WhenAll(first, second);
+            },
+            () => releaseFirst.TrySetResult());
     }
 
     [TestMethod]
     public async Task RunWriteAsync_BlocksReader()
     {
-        var gate = CreateGate();
+        await using var gate = CreateGate();
 
         var writerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var readerStarted = false;
 
-        var writer = gate.RunWriteAsync(WorkspaceA, async ct =>
-        {
-            writerStarted.SetResult();
-            await releaseWriter.Task.WaitAsync(ct);
-            return 1;
-        }, CancellationToken.None);
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var writer = gate.RunWriteAsync(WorkspaceA, async ct =>
+                {
+                    writerStarted.SetResult();
+                    await releaseWriter.Task.WaitAsync(ct);
+                    return 1;
+                }, owner);
+                own(writer);
 
-        await writerStarted.Task;
+                await writerStarted.Task;
 
-        var reader = gate.RunReadAsync(WorkspaceA, ct =>
-        {
-            readerStarted = true;
-            return Task.FromResult(2);
-        }, CancellationToken.None);
+                var reader = gate.RunReadAsync(WorkspaceA, ct =>
+                {
+                    readerStarted = true;
+                    return Task.FromResult(2);
+                }, owner);
+                own(reader);
 
-        Assert.IsFalse(reader.IsCompleted, "Reader should remain queued while writer holds the lock.");
-        Assert.IsFalse(readerStarted, "Reader should not start while writer holds the lock.");
+                Assert.IsFalse(reader.IsCompleted, "Reader should remain queued while writer holds the lock.");
+                Assert.IsFalse(readerStarted, "Reader should not start while writer holds the lock.");
 
-        releaseWriter.SetResult();
-        await Task.WhenAll(writer, reader);
-        Assert.IsTrue(readerStarted);
+                releaseWriter.SetResult();
+                await Task.WhenAll(writer, reader);
+                Assert.IsTrue(readerStarted);
+            },
+            () => releaseWriter.TrySetResult());
     }
 
     [TestMethod]
     public async Task RunReadAsync_BlocksWriter()
     {
-        var gate = CreateGate();
+        await using var gate = CreateGate();
 
         var readerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseReader = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writerStarted = false;
 
-        var reader = gate.RunReadAsync(WorkspaceA, async ct =>
-        {
-            readerStarted.SetResult();
-            await releaseReader.Task.WaitAsync(ct);
-            return 1;
-        }, CancellationToken.None);
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var reader = gate.RunReadAsync(WorkspaceA, async ct =>
+                {
+                    readerStarted.SetResult();
+                    await releaseReader.Task.WaitAsync(ct);
+                    return 1;
+                }, owner);
+                own(reader);
 
-        await readerStarted.Task;
+                await readerStarted.Task;
 
-        var writer = gate.RunWriteAsync(WorkspaceA, ct =>
-        {
-            writerStarted = true;
-            return Task.FromResult(2);
-        }, CancellationToken.None);
+                var writer = gate.RunWriteAsync(WorkspaceA, ct =>
+                {
+                    writerStarted = true;
+                    return Task.FromResult(2);
+                }, owner);
+                own(writer);
 
-        Assert.IsFalse(writer.IsCompleted, "Writer should remain queued while reader holds the lock.");
-        Assert.IsFalse(writerStarted, "Writer should not start while reader holds the lock.");
+                Assert.IsFalse(writer.IsCompleted, "Writer should remain queued while reader holds the lock.");
+                Assert.IsFalse(writerStarted, "Writer should not start while reader holds the lock.");
 
-        releaseReader.SetResult();
-        await Task.WhenAll(reader, writer);
-        Assert.IsTrue(writerStarted);
+                releaseReader.SetResult();
+                await Task.WhenAll(reader, writer);
+                Assert.IsTrue(writerStarted);
+            },
+            () => releaseReader.TrySetResult());
     }
 
     [TestMethod]
     public async Task RunWriteAsync_TwoWritesSerialize()
     {
-        var gate = CreateGate();
+        await using var gate = CreateGate();
         var tracker = new ConcurrencyTracker();
 
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var first = gate.RunWriteAsync(WorkspaceA, async ct =>
-        {
-            tracker.Enter();
-            firstStarted.SetResult();
-            await releaseFirst.Task.WaitAsync(ct);
-            tracker.Leave();
-            return 1;
-        }, CancellationToken.None);
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var first = gate.RunWriteAsync(WorkspaceA, async ct =>
+                {
+                    tracker.Enter();
+                    firstStarted.SetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                    tracker.Leave();
+                    return 1;
+                }, owner);
+                own(first);
 
-        await firstStarted.Task;
+                await firstStarted.Task;
 
-        var second = gate.RunWriteAsync(WorkspaceA, ct =>
-        {
-            tracker.Enter();
-            tracker.Leave();
-            return Task.FromResult(2);
-        }, CancellationToken.None);
+                var second = gate.RunWriteAsync(WorkspaceA, ct =>
+                {
+                    tracker.Enter();
+                    tracker.Leave();
+                    return Task.FromResult(2);
+                }, owner);
+                own(second);
 
-        Assert.IsFalse(second.IsCompleted);
-        Assert.AreEqual(1, tracker.MaxConcurrent);
+                Assert.IsFalse(second.IsCompleted);
+                Assert.AreEqual(1, tracker.MaxConcurrent);
 
-        releaseFirst.SetResult();
-        await Task.WhenAll(first, second);
-        Assert.AreEqual(1, tracker.MaxConcurrent);
+                releaseFirst.SetResult();
+                await Task.WhenAll(first, second);
+                Assert.AreEqual(1, tracker.MaxConcurrent);
+            },
+            () => releaseFirst.TrySetResult());
     }
 
     [TestMethod]
     public async Task DifferentWorkspaces_RunIndependently()
     {
-        var gate = CreateGate();
+        await using var gate = CreateGate();
+        var releaseA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await RunIndependentWritesScenarioAsync(gate, releaseA, probe: null);
+    }
+
+    private static async Task RunIndependentWritesScenarioAsync(
+        WorkspaceExecutionGate gate, TaskCompletionSource releaseA, GateScenarioProbe? probe)
+    {
         var aTracker = new ConcurrencyTracker();
         var bTracker = new ConcurrencyTracker();
 
         var aStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var a = gate.RunWriteAsync(WorkspaceA, async ct =>
-        {
-            aTracker.Enter();
-            aStarted.SetResult();
-            await releaseA.Task.WaitAsync(ct);
-            aTracker.Leave();
-            return 1;
-        }, CancellationToken.None);
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var a = gate.RunWriteAsync(WorkspaceA, async ct =>
+                {
+                    aTracker.Enter();
+                    aStarted.SetResult();
+                    await releaseA.Task.WaitAsync(ct);
+                    aTracker.Leave();
+                    return 1;
+                }, owner);
+                own(a);
+                probe?.Observe(a);
 
-        await aStarted.Task;
+                await aStarted.Task;
 
-        var b = gate.RunWriteAsync(WorkspaceB, ct =>
-        {
-            bTracker.Enter();
-            bTracker.Leave();
-            return Task.FromResult(2);
-        }, CancellationToken.None);
+                var b = gate.RunWriteAsync(WorkspaceB, async ct =>
+                {
+                    if (probe?.HoldSecond is { } hold) await hold(ct);
+                    bTracker.Enter();
+                    bTracker.Leave();
+                    return 2;
+                }, owner);
+                own(b);
+                probe?.Observe(b);
 
-        await b.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.AreEqual(1, bTracker.MaxConcurrent);
+                await WaitForScenarioAsync(b, TimeSpan.FromSeconds(5), probe);
+                Assert.AreEqual(1, bTracker.MaxConcurrent);
 
-        releaseA.SetResult();
-        await a;
+                releaseA.SetResult();
+                await a;
+            },
+            () => releaseA.TrySetResult());
     }
 
     [TestMethod]
     public async Task QueuedWriter_RunsBeforeLaterReaders()
     {
+        await using var gate = CreateGate();
+        var releaseFirstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await RunQueuedWriterScenarioAsync(gate, releaseFirstRead, probe: null);
+    }
+
+    private static async Task RunQueuedWriterScenarioAsync(
+        WorkspaceExecutionGate gate, TaskCompletionSource releaseFirstRead, GateScenarioProbe? probe)
+    {
         // FIFO fairness sanity: read → write → reads queued; first read releases;
         // writer must complete before any of the queued reads.
-        var gate = CreateGate();
         var order = new List<string>();
         var orderLock = new object();
 
@@ -500,39 +595,51 @@ public class WorkspaceExecutionGateTests
         }
 
         var firstReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFirstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var firstRead = gate.RunReadAsync(WorkspaceA, async ct =>
-        {
-            Record("R1");
-            firstReadStarted.SetResult();
-            await releaseFirstRead.Task.WaitAsync(ct);
-            return 0;
-        }, CancellationToken.None);
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var firstRead = gate.RunReadAsync(WorkspaceA, async ct =>
+                {
+                    Record("R1");
+                    firstReadStarted.SetResult();
+                    await releaseFirstRead.Task.WaitAsync(ct);
+                    return 0;
+                }, owner);
+                own(firstRead);
+                probe?.Observe(firstRead);
 
-        await firstReadStarted.Task;
+                await firstReadStarted.Task;
 
-        var writer = gate.RunWriteAsync(WorkspaceA, ct =>
-        {
-            Record("W");
-            return Task.FromResult(0);
-        }, CancellationToken.None);
+                var writer = gate.RunWriteAsync(WorkspaceA, ct =>
+                {
+                    Record("W");
+                    return Task.FromResult(0);
+                }, owner);
+                own(writer);
+                probe?.Observe(writer);
 
-        Assert.IsFalse(writer.IsCompleted, "Writer must queue behind the active reader.");
+                probe?.BeforeAssertion?.Invoke(2);
+                Assert.IsFalse(writer.IsCompleted, "Writer must queue behind the active reader.");
 
-        var laterRead = gate.RunReadAsync(WorkspaceA, ct =>
-        {
-            Record("R2");
-            return Task.FromResult(0);
-        }, CancellationToken.None);
+                var laterRead = gate.RunReadAsync(WorkspaceA, ct =>
+                {
+                    Record("R2");
+                    return Task.FromResult(0);
+                }, owner);
+                own(laterRead);
+                probe?.Observe(laterRead);
 
-        Assert.IsFalse(laterRead.IsCompleted, "Later reader must queue behind the writer.");
+                probe?.BeforeAssertion?.Invoke(3);
+                Assert.IsFalse(laterRead.IsCompleted, "Later reader must queue behind the writer.");
 
-        releaseFirstRead.SetResult();
-        await Task.WhenAll(firstRead, writer, laterRead);
+                releaseFirstRead.SetResult();
+                await Task.WhenAll(firstRead, writer, laterRead);
 
-        CollectionAssert.AreEqual(new[] { "R1", "W", "R2" }, order,
-            "Queued writer should run before subsequent readers (FIFO fairness, no writer starvation).");
+                CollectionAssert.AreEqual(new[] { "R1", "W", "R2" }, order,
+                    "Queued writer should run before subsequent readers (FIFO fairness, no writer starvation).");
+            },
+            () => releaseFirstRead.TrySetResult());
     }
 
     [TestMethod]
@@ -572,36 +679,43 @@ public class WorkspaceExecutionGateTests
         // Reproduces the workspace_close path: outer load gate + inner RunWriteAsync. The close
         // must wait for an in-flight reader before removing the workspace.
         var manager = new FakeGateWorkspaceManager();
-        var gate = CreateGate(manager);
+        await using var gate = CreateGate(manager);
 
         var readerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseReader = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closeCompleted = false;
 
-        var reader = gate.RunReadAsync(WorkspaceA, async ct =>
-        {
-            readerStarted.SetResult();
-            await releaseReader.Task.WaitAsync(ct);
-            return 0;
-        }, CancellationToken.None);
-
-        await readerStarted.Task;
-
-        var close = gate.RunLoadGateAsync(_ =>
-            gate.RunWriteAsync(WorkspaceA, _ =>
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
             {
-                manager.RemoveWorkspace(WorkspaceA);
-                gate.RemoveGate(WorkspaceA);
-                closeCompleted = true;
-                return Task.FromResult(0);
-            }, CancellationToken.None), CancellationToken.None);
+                var reader = gate.RunReadAsync(WorkspaceA, async ct =>
+                {
+                    readerStarted.SetResult();
+                    await releaseReader.Task.WaitAsync(ct);
+                    return 0;
+                }, owner);
+                own(reader);
 
-        Assert.IsFalse(close.IsCompleted, "Close must remain queued behind the active reader.");
-        Assert.IsFalse(closeCompleted, "Close must wait for in-flight reader to release.");
+                await readerStarted.Task;
 
-        releaseReader.SetResult();
-        await Task.WhenAll(reader, close);
-        Assert.IsTrue(closeCompleted);
+                var close = gate.RunLoadGateAsync(_ =>
+                    gate.RunWriteAsync(WorkspaceA, _ =>
+                    {
+                        manager.RemoveWorkspace(WorkspaceA);
+                        gate.RemoveGate(WorkspaceA);
+                        closeCompleted = true;
+                        return Task.FromResult(0);
+                    }, owner), owner);
+                own(close);
+
+                Assert.IsFalse(close.IsCompleted, "Close must remain queued behind the active reader.");
+                Assert.IsFalse(closeCompleted, "Close must wait for in-flight reader to release.");
+
+                releaseReader.SetResult();
+                await Task.WhenAll(reader, close);
+                Assert.IsTrue(closeCompleted);
+            },
+            () => releaseReader.TrySetResult());
     }
 
     // test-run-unfiltered-bare-error-rootcause: this test used to pin the BUG, not the fix — it
@@ -1368,101 +1482,118 @@ public class WorkspaceExecutionGateTests
     public async Task StaleAutoReload_WaitsForInFlightReader_ThenReloadsOnce()
     {
         var manager = new FakeGateWorkspaceManager();
-        var gate = CreateAutoReloadGate(manager);
+        await using var gate = CreateAutoReloadGate(manager);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reloadCountSeenByReaderAtExit = -1;
 
-        var reader = gate.RunReadAsync(WorkspaceA, async _ =>
-        {
-            entered.SetResult();
-            await release.Task;
-            reloadCountSeenByReaderAtExit = Volatile.Read(ref manager.ReloadCount);
-            return 0;
-        }, CancellationToken.None);
-        await entered.Task;
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var reader = gate.RunReadAsync(WorkspaceA, async _ =>
+                {
+                    entered.SetResult();
+                    await release.Task;
+                    reloadCountSeenByReaderAtExit = Volatile.Read(ref manager.ReloadCount);
+                    return 0;
+                }, owner);
+                own(reader);
+                await entered.Task;
 
-        manager.MarkStale(WorkspaceA);
-        var staleCall = gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(manager.IsStale(WorkspaceA)), CancellationToken.None);
+                manager.MarkStale(WorkspaceA);
+                var staleCall = gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(manager.IsStale(WorkspaceA)), owner);
+                own(staleCall);
 
-        Assert.IsFalse(staleCall.IsCompleted, "the stale invocation must queue behind the live reader.");
-        Assert.AreEqual(0, Volatile.Read(ref manager.ReloadCount),
-            "auto-reload must not run (and retire the workspace/lease) while a gated reader is in flight.");
+                Assert.IsFalse(staleCall.IsCompleted, "the stale invocation must queue behind the live reader.");
+                Assert.AreEqual(0, Volatile.Read(ref manager.ReloadCount),
+                    "auto-reload must not run (and retire the workspace/lease) while a gated reader is in flight.");
 
-        release.SetResult();
-        await reader;
-        var staleSeenByAction = await staleCall;
+                release.SetResult();
+                await reader;
+                var staleSeenByAction = await staleCall;
 
-        Assert.AreEqual(0, reloadCountSeenByReaderAtExit, "the reader must finish before any reload.");
-        Assert.AreEqual(1, manager.ReloadCount);
-        Assert.IsFalse(staleSeenByAction, "the stale invocation's action must observe the reloaded workspace.");
+                Assert.AreEqual(0, reloadCountSeenByReaderAtExit, "the reader must finish before any reload.");
+                Assert.AreEqual(1, manager.ReloadCount);
+                Assert.IsFalse(staleSeenByAction, "the stale invocation's action must observe the reloaded workspace.");
+            },
+            () => release.TrySetResult());
     }
 
     [TestMethod]
     public async Task ConcurrentStaleReaders_CollapseIntoOneReload()
     {
         var manager = new FakeGateWorkspaceManager();
-        var gate = CreateAutoReloadGate(manager);
+        await using var gate = CreateAutoReloadGate(manager);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reader = gate.RunReadAsync(WorkspaceA, async _ =>
-        {
-            entered.SetResult();
-            await release.Task;
-            return 0;
-        }, CancellationToken.None);
-        await entered.Task;
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var reader = gate.RunReadAsync(WorkspaceA, async _ =>
+                {
+                    entered.SetResult();
+                    await release.Task;
+                    return 0;
+                }, owner);
+                own(reader);
+                await entered.Task;
 
-        manager.MarkStale(WorkspaceA);
-        var first = gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(0), CancellationToken.None);
-        var second = gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(0), CancellationToken.None);
-        Assert.AreEqual(0, Volatile.Read(ref manager.ReloadCount));
+                manager.MarkStale(WorkspaceA);
+                var first = gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(0), owner);
+                own(first);
+                var second = gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(0), owner);
+                own(second);
+                Assert.AreEqual(0, Volatile.Read(ref manager.ReloadCount));
 
-        release.SetResult();
-        await Task.WhenAll(reader, first, second);
+                release.SetResult();
+                await Task.WhenAll(reader, first, second);
 
-        Assert.AreEqual(1, manager.ReloadCount, "the second stale caller must observe the first caller's reload under the writer lock.");
+                Assert.AreEqual(1, manager.ReloadCount, "the second stale caller must observe the first caller's reload under the writer lock.");
+            },
+            () => release.TrySetResult());
     }
 
     [TestMethod]
     public async Task StaleWriter_ReloadsUnderItsOwnWriterLock_AfterInFlightReader()
     {
         var manager = new FakeGateWorkspaceManager();
-        var gate = CreateAutoReloadGate(manager);
+        await using var gate = CreateAutoReloadGate(manager);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reader = gate.RunReadAsync(WorkspaceA, async _ =>
-        {
-            entered.SetResult();
-            await release.Task;
-            return 0;
-        }, CancellationToken.None);
-        await entered.Task;
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var reader = gate.RunReadAsync(WorkspaceA, async _ =>
+                {
+                    entered.SetResult();
+                    await release.Task;
+                    return 0;
+                }, owner);
+                own(reader);
+                await entered.Task;
 
-        manager.MarkStale(WorkspaceA);
-        var writer = gate.RunWriteAsync(WorkspaceA, _ => Task.FromResult(manager.IsStale(WorkspaceA)), CancellationToken.None);
-        Assert.AreEqual(0, Volatile.Read(ref manager.ReloadCount));
+                manager.MarkStale(WorkspaceA);
+                var writer = gate.RunWriteAsync(WorkspaceA, _ => Task.FromResult(manager.IsStale(WorkspaceA)), owner);
+                own(writer);
+                Assert.AreEqual(0, Volatile.Read(ref manager.ReloadCount));
 
-        release.SetResult();
-        await reader;
+                release.SetResult();
+                await reader;
 
-        Assert.IsFalse(await writer);
-        Assert.AreEqual(1, manager.ReloadCount);
+                Assert.IsFalse(await writer);
+                Assert.AreEqual(1, manager.ReloadCount);
+            },
+            () => release.TrySetResult());
     }
 
     [TestMethod]
     public async Task StaleNestedSameWorkspaceRead_SkipsWriterEscalation_AndDoesNotDeadlock()
     {
         var manager = new FakeGateWorkspaceManager();
-        var gate = CreateAutoReloadGate(manager);
+        await using var gate = CreateAutoReloadGate(manager);
 
-        var result = await gate.RunReadAsync(WorkspaceA, async _ =>
-        {
-            manager.MarkStale(WorkspaceA);
-            // Escalating here would wait for the writer lock while this outer reader is held.
-            var nested = await gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(manager.ReloadCount), CancellationToken.None);
-            return (nested, reloadsWhileOuterHeld: manager.ReloadCount);
-        }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+        var result = await RunStaleNestedReadAsync(
+            gate, manager, (operation, timeout) => operation.WaitAsync(timeout));
 
         Assert.AreEqual(0, result.nested, "a nested read must not reload underneath its own outer reader.");
         Assert.AreEqual(0, result.reloadsWhileOuterHeld);
@@ -1473,37 +1604,308 @@ public class WorkspaceExecutionGateTests
     }
 
     [TestMethod]
-    public async Task StaleReloadQueuedBehindReader_IsBoundedByRequestTimeout_AndNeverReloads()
+    public async Task GateWaitTimeout_SettlesBeforeHelperReturns()
     {
-        // Liveness: a queued stale writer holds a throttle slot and blocks later readers of the
-        // same workspace, exactly like any queued RunWriteAsync. The request timeout bounds it.
+        var manager = new FakeGateWorkspaceManager();
+        await using var gate = CreateAutoReloadGate(manager);
+        var clock = new FakeTimeProvider();
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? realRead = null;
+        try
+        {
+            await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunStaleNestedReadAsync(
+                gate,
+                manager,
+                async (operation, timeout) =>
+                {
+                    realRead = operation;
+                    var wait = operation.WaitAsync(timeout, clock);
+                    await entered.Task.WaitAsync(guard.Token);
+                    Assert.IsFalse(wait.IsCompleted);
+                    clock.Advance(timeout);
+                    await wait;
+                },
+                async ct =>
+                {
+                    entered.SetResult();
+                    try { await release.Task.WaitAsync(ct); }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        cancelled.SetResult();
+                        throw;
+                    }
+                }));
+
+            Assert.IsTrue(realRead!.IsCompleted, "The real nested read survived the test timeout.");
+            Assert.IsTrue(cancelled.Task.IsCompleted, "The owner did not cancel the running callback.");
+            Assert.IsTrue(await gate.RunWriteAsync(WorkspaceA, _ => Task.FromResult(true), guard.Token));
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (realRead is not null) await ObserveCompletionAsync(realRead);
+        }
+    }
+
+    private static async Task<(int nested, int reloadsWhileOuterHeld)> RunStaleNestedReadAsync(
+        WorkspaceExecutionGate gate,
+        FakeGateWorkspaceManager manager,
+        Func<Task, TimeSpan, Task> wait,
+        Func<CancellationToken, Task>? holdNested = null)
+    {
+        (int nested, int reloadsWhileOuterHeld) result = default;
+        await RunHeldGateOperationsAsync(async (owner, own) =>
+        {
+            var realRead = gate.RunReadAsync(WorkspaceA, async _ =>
+            {
+                manager.MarkStale(WorkspaceA);
+                // Escalating here would wait for the writer lock while this outer reader is held.
+                var nested = await gate.RunReadAsync(WorkspaceA, async ct =>
+                {
+                    if (holdNested is not null) await holdNested(ct);
+                    return manager.ReloadCount;
+                }, owner);
+                return (nested, reloadsWhileOuterHeld: manager.ReloadCount);
+            }, owner);
+            own(realRead);
+            await wait(realRead, TimeSpan.FromSeconds(30));
+            result = await realRead;
+        }, static () => { });
+        return result;
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public Task GateDiagnosticTimeout_SettlesBothStartedOperations(bool waitForEntry) =>
+        AssertGateDiagnosticAsync(waitForEntry, faultAfterCancellation: false);
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public Task GateDiagnosticTimeout_PreservesOwnedCallbackFailure(bool waitForEntry) =>
+        AssertGateDiagnosticAsync(waitForEntry, faultAfterCancellation: true);
+
+    private static async Task AssertGateDiagnosticAsync(bool waitForEntry, bool faultAfterCancellation)
+    {
+        await using var gate = CreateGate();
+        var clock = new FakeTimeProvider();
+        var releaseHolder = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var operations = new List<Task>();
+        var cleanupFailure = new InvalidOperationException("The held callback failed during cleanup.");
+        var probe = new GateScenarioProbe(
+            operations.Add,
+            Wait: async (operation, timeout) =>
+            {
+                var wait = operation.WaitAsync(timeout, clock);
+                await secondEntered.Task.WaitAsync(guard.Token);
+                Assert.IsFalse(wait.IsCompleted, "The real scenario must still be held when its watchdog fires.");
+                clock.Advance(timeout);
+                await wait;
+            },
+            HoldSecond: async ct =>
+            {
+                secondEntered.SetResult();
+                try { await releaseSecond.Task.WaitAsync(ct); }
+                catch (OperationCanceledException) when (faultAfterCancellation && ct.IsCancellationRequested)
+                {
+                    throw cleanupFailure;
+                }
+            });
+        try
+        {
+            if (faultAfterCancellation)
+            {
+                var failure = await Assert.ThrowsExactlyAsync<AggregateException>(RunAsync);
+                var errors = failure.Flatten().InnerExceptions;
+                Assert.HasCount(2, errors);
+                Assert.IsInstanceOfType<TimeoutException>(errors[0]);
+                Assert.AreSame(cleanupFailure, errors[1]);
+            }
+            else
+            {
+                await Assert.ThrowsExactlyAsync<TimeoutException>(RunAsync);
+            }
+
+            Assert.HasCount(2, operations);
+            Assert.IsTrue(operations.All(operation => operation.IsCompleted), "A gate operation survived its test watchdog.");
+        }
+        finally
+        {
+            releaseHolder.TrySetResult();
+            releaseSecond.TrySetResult();
+            foreach (var operation in operations) await ObserveCompletionAsync(operation);
+        }
+
+        Task RunAsync() => waitForEntry
+            ? RunConcurrentReadScenarioAsync(gate, releaseHolder, probe)
+            : RunIndependentWritesScenarioAsync(gate, releaseHolder, probe);
+    }
+
+    [TestMethod]
+    [DataRow(2)]
+    [DataRow(3)]
+    public async Task GateAssertionFailure_SettlesAllStartedOperations(int operationCount)
+    {
+        await using var gate = CreateGate();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await AssertScenarioFailureSettlesAsync(
+            probe => RunQueuedWriterScenarioAsync(gate, release, probe), release, operationCount);
+    }
+
+    [TestMethod]
+    public async Task GateBareReleaseFailure_SettlesHeldReader()
+    {
         var clock = new FakeTimeProvider();
         var manager = new FakeGateWorkspaceManager();
-        var gate = new WorkspaceExecutionGate(
+        await using var gate = new WorkspaceExecutionGate(
             new ExecutionGateOptions { OnStale = StalenessPolicy.AutoReload, RequestTimeout = TimeSpan.FromSeconds(30) },
             manager,
             clock);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reader = gate.RunReadAsync(WorkspaceA, async _ =>
+        await AssertScenarioFailureSettlesAsync(
+            probe => RunQueuedStaleReloadScenarioAsync(gate, manager, clock, release, probe), release, operationCount: 2);
+    }
+
+    [TestMethod]
+    public async Task GateDelayedChildFailure_SettlesCapturedChild()
+    {
+        await using var gate = CreateGate();
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await AssertScenarioFailureSettlesAsync(
+            probe => RunDelayedChildScenarioAsync(gate, resume, probe), resume, operationCount: 1);
+    }
+
+    private static async Task AssertScenarioFailureSettlesAsync(
+        Func<GateScenarioProbe, Task> run,
+        TaskCompletionSource release,
+        int operationCount)
+    {
+        var operations = new List<Task>();
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var primary = new InvalidOperationException("Test failed before the scenario releases its operation.");
+        var probe = new GateScenarioProbe(
+            operations.Add,
+            BeforeAssertion: actualCount =>
+            {
+                if (actualCount == operationCount) throw primary;
+            });
+        Task? scenario = null;
+        try
         {
-            entered.SetResult();
-            await release.Task; // deliberately ignores the token: a long uncooperative reader
-            return 0;
-        }, CancellationToken.None);
-        await entered.Task;
+            scenario = run(probe);
+            var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => scenario.WaitAsync(guard.Token));
+            Assert.AreSame(primary, thrown);
+            Assert.HasCount(operationCount, operations);
+            Assert.IsTrue(operations.All(operation => operation.IsCompleted), "A real scenario operation survived the failed assertion.");
+        }
+        finally
+        {
+            release.TrySetResult();
+            foreach (var operation in operations) await ObserveCompletionAsync(operation);
+            if (scenario is not null) await ObserveCompletionAsync(scenario);
+        }
+    }
 
-        manager.MarkStale(WorkspaceA);
-        var stale = gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(0), CancellationToken.None);
-        clock.Advance(TimeSpan.FromSeconds(31));
+    private sealed record GateScenarioProbe(
+        Action<Task> Observe,
+        Func<Task, TimeSpan, Task>? Wait = null,
+        Func<CancellationToken, Task>? HoldSecond = null,
+        Action<int>? BeforeAssertion = null);
 
-        await Assert.ThrowsExactlyAsync<OperationTimeoutException>(() => stale);
-        Assert.AreEqual(0, manager.ReloadCount);
+    private static Task WaitForScenarioAsync(Task task, TimeSpan timeout, GateScenarioProbe? probe) =>
+        probe?.Wait is { } wait ? wait(task, timeout) : task.WaitAsync(timeout);
 
-        // The timed-out waiter released its throttle slot and queue position.
-        release.SetResult();
-        await reader;
-        await gate.RunReadAsync(WorkspaceB, _ => Task.FromResult(0), CancellationToken.None);
+    private static async Task RunHeldGateOperationsAsync(
+        Func<CancellationToken, Action<Task>, Task> body, Action release)
+    {
+        using var owner = new CancellationTokenSource();
+        var tasks = new List<Task>();
+        Exception? primaryFailure = null;
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                try { await body(owner.Token, tasks.Add); }
+                catch (Exception failure)
+                {
+                    primaryFailure = failure;
+                    throw;
+                }
+            },
+            async () => await owner.CancelAsync(),
+            CleanupFailureCollector.FromAction(release),
+            async () =>
+            {
+                var joins = tasks.Select<Task, Func<ValueTask>>(task => async () =>
+                {
+                    try { await task; }
+                    catch (OperationCanceledException) when (task.IsCanceled && owner.IsCancellationRequested) { }
+                    catch (Exception failure) when (ReferenceEquals(failure, primaryFailure)) { }
+                }).ToArray();
+                await CleanupFailureCollector.RunAsync("Failed to join test-owned gate operations.", joins);
+            });
+    }
+
+    [TestMethod]
+    public async Task StaleReloadQueuedBehindReader_IsBoundedByRequestTimeout_AndNeverReloads()
+    {
+        var clock = new FakeTimeProvider();
+        var manager = new FakeGateWorkspaceManager();
+        await using var gate = new WorkspaceExecutionGate(
+            new ExecutionGateOptions { OnStale = StalenessPolicy.AutoReload, RequestTimeout = TimeSpan.FromSeconds(30) },
+            manager,
+            clock);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await RunQueuedStaleReloadScenarioAsync(gate, manager, clock, release, probe: null);
+    }
+
+    private static async Task RunQueuedStaleReloadScenarioAsync(
+        WorkspaceExecutionGate gate, FakeGateWorkspaceManager manager, FakeTimeProvider clock, TaskCompletionSource release, GateScenarioProbe? probe)
+    {
+        // Liveness: a queued stale writer holds a throttle slot and blocks later readers of the
+        // same workspace, exactly like any queued RunWriteAsync. The request timeout bounds it.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var reader = gate.RunReadAsync(WorkspaceA, async _ =>
+                {
+                    entered.SetResult();
+                    await release.Task; // deliberately ignores the token: a long uncooperative reader
+                    return 0;
+                }, owner);
+                own(reader);
+                probe?.Observe(reader);
+                await entered.Task;
+
+                manager.MarkStale(WorkspaceA);
+                var stale = gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(0), owner);
+                own(ObserveQueuedTimeoutAsync(stale));
+                probe?.Observe(stale);
+                clock.Advance(TimeSpan.FromSeconds(31));
+
+                await Assert.ThrowsExactlyAsync<OperationTimeoutException>(() => stale);
+                probe?.BeforeAssertion?.Invoke(2);
+                Assert.AreEqual(0, manager.ReloadCount);
+
+                // The timed-out waiter released its throttle slot and queue position.
+                release.SetResult();
+                await reader;
+                await gate.RunReadAsync(WorkspaceB, _ => Task.FromResult(0), owner);
+            },
+            () => release.TrySetResult());
+
+        static async Task ObserveQueuedTimeoutAsync(Task stale)
+        {
+            try { await stale; }
+            catch (OperationTimeoutException) { /* This scenario expects the queued request to expire. */ }
+        }
     }
 
     [TestMethod]
@@ -1512,27 +1914,34 @@ public class WorkspaceExecutionGateTests
         // workspace_load's restore reload may target an already-live session (path dedup) that
         // gated readers are using: only the reload itself takes the writer.
         var manager = new FakeGateWorkspaceManager();
-        var gate = CreateAutoReloadGate(manager);
+        await using var gate = CreateAutoReloadGate(manager);
         var reloader = new RoslynMcp.Host.Stdio.Tools.WorkspaceTools.WriterLockedReloader(gate, manager);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reader = gate.RunReadAsync(WorkspaceA, async _ =>
-        {
-            entered.SetResult();
-            await release.Task;
-            return 0;
-        }, CancellationToken.None);
-        await entered.Task;
+        await RunHeldGateOperationsAsync(
+            async (owner, own) =>
+            {
+                var reader = gate.RunReadAsync(WorkspaceA, async _ =>
+                {
+                    entered.SetResult();
+                    await release.Task;
+                    return 0;
+                }, owner);
+                own(reader);
+                await entered.Task;
 
-        var reload = reloader.ReloadAsync(WorkspaceA, CancellationToken.None);
-        Assert.IsFalse(reload.IsCompleted);
-        Assert.AreEqual(0, Volatile.Read(ref manager.ReloadCount));
+                var reload = reloader.ReloadAsync(WorkspaceA, owner);
+                own(reload);
+                Assert.IsFalse(reload.IsCompleted);
+                Assert.AreEqual(0, Volatile.Read(ref manager.ReloadCount));
 
-        release.SetResult();
-        await reader;
-        await reload;
+                release.SetResult();
+                await reader;
+                await reload;
 
-        Assert.AreEqual(1, manager.ReloadCount);
+                Assert.AreEqual(1, manager.ReloadCount);
+            },
+            () => release.TrySetResult());
     }
 
     private sealed class FakeGateWorkspaceManager : IWorkspaceManager

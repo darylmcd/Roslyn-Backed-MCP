@@ -436,7 +436,7 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
             CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
                 workspace.WorkspaceId, sourcePath, "Selected", "AnimalsShared", null, CancellationToken.None, preserveNamespace: true));
 
-        Assert.AreEqual("Target file already exists: Source.cs", ex.Message);
+        AssertPathFreeCollision(ex, "move_type_to_project_preview", workspace.RootPath, "Target file already exists", "Source.cs");
     }
 
     private static async Task<(string SourcePath, string ConsumerPath)> PrepareMoveFixtureAsync(
@@ -975,7 +975,7 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     }
 
     [TestMethod]
-    public async Task Move_Type_To_Project_Preview_Existing_Target_File_Refusal_Names_Relative_Path_Through_Envelope()
+    public async Task Move_Type_To_Project_Preview_Existing_Target_File_Refusal_Omits_Path_Through_Envelope()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
@@ -993,11 +993,11 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
                 CancellationToken.None,
                 preserveNamespace: false));
 
-        AssertRelativeFileExistsRefusal(exception, workspace.RootPath, "Target file already exists: Dog.cs");
+        AssertPathFreeCollision(exception, "move_type_to_project_preview", workspace.RootPath, "Target file already exists", "Dog.cs");
     }
 
     [TestMethod]
-    public async Task Extract_Interface_Preview_Existing_Interface_File_Refusal_Names_Relative_Path_Through_Envelope()
+    public async Task Extract_Interface_Preview_Existing_Interface_File_Refusal_Omits_Path_Through_Envelope()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
@@ -1016,7 +1016,7 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
                 "Contracts",
                 CancellationToken.None));
 
-        AssertRelativeFileExistsRefusal(exception, workspace.RootPath, "Target interface file already exists: Interfaces/IAnimalService.cs");
+        AssertPathFreeCollision(exception, "extract_interface_cross_project_preview", workspace.RootPath, "Target interface file already exists", "IAnimalService.cs");
     }
 
     private static string GetEnvelopeMessage(Exception exception)
@@ -1025,14 +1025,23 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
         return envelope.RootElement.GetProperty("message").GetString()!;
     }
 
-    private static void AssertRelativeFileExistsRefusal(Exception exception, string workspaceRoot, string expectedMessage)
+    private static void AssertPathFreeCollision(
+        Exception exception, string tool, string workspaceRoot, string reason, string fileName)
     {
-        Assert.AreEqual(expectedMessage, exception.Message);
-        var envelopeMessage = GetEnvelopeMessage(exception);
-        Assert.AreEqual(expectedMessage, envelopeMessage);
-        Assert.IsFalse(
-            envelopeMessage.Contains(workspaceRoot, StringComparison.OrdinalIgnoreCase) || Path.IsPathRooted(envelopeMessage.Split(": ", 2)[1]),
-            $"Refusal must not disclose an absolute path. Actual: {envelopeMessage}");
+        Assert.IsNull(exception.InnerException);
+        var raw = ToolErrorHandler.ClassifyAndFormat(exception, tool);
+        using var envelope = JsonDocument.Parse(raw);
+        var payload = envelope.RootElement;
+        Assert.IsTrue(payload.GetProperty("error").GetBoolean(), raw);
+        Assert.AreEqual(tool, payload.GetProperty("tool").GetString(), raw);
+        Assert.AreEqual("InvalidOperation", payload.GetProperty("category").GetString(), raw);
+        Assert.AreEqual("InvalidOperationException", payload.GetProperty("exceptionType").GetString(), raw);
+        var message = payload.GetProperty("message").GetString()!;
+        Assert.AreEqual(exception.Message, message);
+        StringAssert.Contains(message, reason);
+        Assert.IsFalse(message.Contains(workspaceRoot, StringComparison.OrdinalIgnoreCase), raw);
+        Assert.IsFalse(message.Contains(fileName, StringComparison.OrdinalIgnoreCase), raw);
+        StringAssert.Contains(message, "destination");
     }
 
     /// <summary>

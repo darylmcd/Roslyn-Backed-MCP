@@ -13,6 +13,12 @@ namespace RoslynMcp.Roslyn.Services;
 
 public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringService
 {
+    private const string TypeResolutionCorrection =
+        "The selected type could not be resolved. Select a declaration from the loaded source document and retry.";
+
+    private const string InterfaceFileCollisionCorrection =
+        "Target interface file already exists. Choose a different interface name or resolve the destination collision before previewing again.";
+
     private readonly IWorkspaceManager _workspace;
     private readonly IPreviewStore _previewStore;
     private readonly ICompilationCache _compilationCache;
@@ -53,7 +59,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var semanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Semantic model could not be created for the source document.");
         var typeSymbol = semanticModel.GetDeclaredSymbol(typeDeclaration, ct) as INamedTypeSymbol
-            ?? throw new PublicInvalidOperationException($"Type '{typeName}' could not be resolved.");
+            ?? throw new PublicInvalidOperationException(TypeResolutionCorrection);
 
         if (typeSymbol.DeclaringSyntaxReferences.Length > 1)
         {
@@ -84,7 +90,8 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var targetFilePath = Path.Combine(targetProjectDirectory, Path.GetFileName(sourceDocumentFilePath));
         if (File.Exists(targetFilePath))
         {
-            throw new PublicInvalidOperationException($"Target file already exists: {DescribeProjectRelativePath(targetProjectDirectory, targetFilePath)}");
+            throw new PublicInvalidOperationException(
+                "Target file already exists. Resolve the destination collision or choose a different destination project before previewing again.");
         }
 
         var destinationNamespace = ReceivingNamespaceFactory.Create(resolvedTargetNamespace,
@@ -150,14 +157,15 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         string? interfaceName, string? targetProjectName, string toolName, CancellationToken ct)
     {
         var sourceDocument = SymbolResolver.FindDocument(solution, filePath)
-            ?? throw new PublicInvalidOperationException($"Document not found: {filePath}");
+            ?? throw new PublicInvalidOperationException(
+                "Document not found in the workspace. Select a C# document from the loaded workspace and retry.");
         var sourceRoot = await sourceDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false) as CompilationUnitSyntax
             ?? throw new PublicInvalidOperationException("Source document must be a C# compilation unit.");
         var typeDeclaration = FindTypeDeclaration(sourceRoot, typeName, toolName, UnsupportedTypeKindRefusal.ClassAndStruct);
         var semanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
             ?? throw InvalidOperationErrors.Internal("Semantic model could not be created for the source document.");
         var typeSymbol = semanticModel.GetDeclaredSymbol(typeDeclaration, ct) as INamedTypeSymbol
-            ?? throw new PublicInvalidOperationException($"Type '{typeName}' could not be resolved.");
+            ?? throw new PublicInvalidOperationException(TypeResolutionCorrection);
 
         if (typeSymbol.TypeKind is not TypeKind.Class and not TypeKind.Struct)
         {
@@ -192,7 +200,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var interfaceFilePath = Path.Combine(interfaceDirectory, resolvedInterfaceName + ".cs");
         if (File.Exists(interfaceFilePath))
         {
-            throw new PublicInvalidOperationException($"Target interface file already exists: {DescribeProjectRelativePath(targetProjectDirectory, interfaceFilePath)}");
+            throw new PublicInvalidOperationException(InterfaceFileCollisionCorrection);
         }
 
         // BUG-004: Do not normalize whitespace on the entire compilation unit — that re-flows
@@ -240,7 +248,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var semanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Semantic model could not be created for the source document.");
         var typeSymbol = semanticModel.GetDeclaredSymbol(typeDeclaration, ct) as INamedTypeSymbol
-            ?? throw new PublicInvalidOperationException($"Type '{typeName}' could not be resolved.");
+            ?? throw new PublicInvalidOperationException(TypeResolutionCorrection);
 
         var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
         var (updatedSolution, interfaceDocumentId, afterRepin) = await CreateInterfaceExtractionSolutionAsync(
@@ -260,7 +268,8 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var updatedSourceCompilation = await updatedSolution.GetProject(sourceDocument.Project.Id)!
             .GetCompilationAsync(ct).ConfigureAwait(false);
         var updatedConcreteType = (updatedSourceCompilation is null ? null : SymbolFinder.FindSimilarSymbols(typeSymbol, updatedSourceCompilation, ct).FirstOrDefault())
-            ?? throw new PublicInvalidOperationException($"Type '{typeName}' could not be resolved after interface extraction.");
+            ?? throw new PublicInvalidOperationException(
+                "The selected type could not be resolved after interface extraction. Check its declaration and project references before previewing again.");
 
         // Only documents that actually reference the extracted concrete type can hold a
         // constructor parameter typed at it. Use Roslyn's reference index (which honours the
@@ -385,13 +394,6 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         return projectDirectory;
     }
 
-    /// <summary>
-    /// Renders <paramref name="path"/> relative to the project directory so public refusal messages
-    /// never disclose absolute filesystem paths.
-    /// </summary>
-    private static string DescribeProjectRelativePath(string projectDirectory, string path) =>
-        Path.GetRelativePath(projectDirectory, path).Replace('\\', '/');
-
     private static Project ResolveProject(Solution solution, string targetProjectName)
     {
         return solution.Projects.FirstOrDefault(project =>
@@ -416,7 +418,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
 
         throw unsupported is not null
             ? UnsupportedTypeKindRefusal.Create(unsupported.Kind(), toolName, supportedKinds)
-            : TypeNotFound(typeName);
+            : TypeNotFound();
     }
 
     /// <summary>
@@ -425,14 +427,14 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     /// </summary>
     private static MemberDeclarationSyntax FindMovableTypeDeclaration(CompilationUnitSyntax root, string typeName) =>
         FindTypeLikeNodes(root, typeName).OfType<MemberDeclarationSyntax>().FirstOrDefault()
-        ?? throw TypeNotFound(typeName);
+        ?? throw TypeNotFound();
 
     private static IEnumerable<SyntaxNode> FindTypeLikeNodes(CompilationUnitSyntax root, string typeName) =>
         root.DescendantNodes().Where(node =>
             string.Equals(NamespaceMemberClassifier.GetTypeLikeName(node), typeName, StringComparison.Ordinal));
 
-    private static PublicInvalidOperationException TypeNotFound(string typeName) =>
-        new($"Type '{typeName}' was not found in the source document.");
+    private static PublicInvalidOperationException TypeNotFound() =>
+        new("Type was not found in the source document. Select a declaration from that document and retry.");
 
     private static string GetContainingNamespace(INamedTypeSymbol typeSymbol)
     {
@@ -501,7 +503,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             if (compilation.GetTypeByMetadataName(fullyQualifiedName) is not null)
             {
                 throw new PublicInvalidOperationException(
-                    $"Type '{typeName}' already exists in project '{project.Name}' " +
+                    $"The requested interface name already exists in project '{project.Name}' " +
                     $"(namespace '{namespaceName}'). Choose a different interface name to avoid conflicts.");
             }
         }
@@ -703,7 +705,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var interfaceFilePath = Path.Combine(interfaceDirectory, interfaceName + ".cs");
         if (File.Exists(interfaceFilePath))
         {
-            throw new PublicInvalidOperationException($"Target interface file already exists: {DescribeProjectRelativePath(targetProjectDirectory, interfaceFilePath)}");
+            throw new PublicInvalidOperationException(InterfaceFileCollisionCorrection);
         }
 
         // FORMAT-BUG-002 (dr-9-3-format-bug-002-destroys-source-formatting): do NOT
