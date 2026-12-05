@@ -1,6 +1,8 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -12,9 +14,9 @@ namespace RoslynMcp.Roslyn.Services;
 /// find-type-consumers-file-granularity-rollup: produces the per-file rollup that backs the
 /// <c>find_type_consumers</c> MCP tool. Reuses <see cref="SymbolFinder.FindReferencesAsync"/>
 /// (the same reference index already used by <see cref="ReferenceService"/>) and groups the
-/// resulting reference sites by file path, classifying each site's syntactic context into one
-/// of the well-known kinds (<c>using</c>, <c>ctor</c>, <c>inherit</c>, <c>field</c>,
-/// <c>local</c>) or <c>other</c> when the context does not match any known pattern.
+/// resulting reference sites by file path. Kinds are <c>using</c>, <c>ctor</c>, <c>inherit</c>,
+/// <c>field</c>, <c>local</c>, <c>invocation</c>, and <c>other</c>. Invocation requires a type
+/// qualifier on a static method call. Other kinds come from the site's syntactic context.
 /// </summary>
 public sealed class TypeConsumersService : ITypeConsumersService
 {
@@ -59,8 +61,7 @@ public sealed class TypeConsumersService : ITypeConsumersService
             return ([], 0);
         }
 
-        // Group by file path first so we only fetch each document's syntax root once per file
-        // even when a file has dozens of reference sites. Order the groups deterministically.
+        // Keep one rollup per physical path, including sites from linked documents.
         var byFile = refLocations
             .Where(loc => loc.Location.IsInSource && loc.Document is not null)
             .GroupBy(loc => loc.Location.GetLineSpan().Path ?? string.Empty, StringComparer.Ordinal)
@@ -71,17 +72,30 @@ public sealed class TypeConsumersService : ITypeConsumersService
         foreach (var group in byFile)
         {
             ct.ThrowIfCancellationRequested();
-            var sample = group.First();
-            var root = await sample.Document!.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-            if (root is null) continue;
-
             var kindSet = new SortedSet<string>(StringComparer.Ordinal);
             var siteCount = 0;
-            foreach (var loc in group)
+            foreach (var documentGroup in group.GroupBy(loc => (loc.Document!.Id, loc.Location.SourceTree)))
             {
-                siteCount++;
-                var node = root.FindNode(loc.Location.SourceSpan, findInsideTrivia: true, getInnermostNodeForTie: true);
-                kindSet.Add(ClassifyKind(node));
+                var tree = documentGroup.Key.SourceTree;
+                var root = tree?.GetRoot(ct);
+                var document = documentGroup.First().Document!;
+                Task<SemanticModel?>? modelTask = null;
+                foreach (var loc in documentGroup)
+                {
+                    siteCount++;
+                    var span = loc.Location.SourceSpan;
+                    var node = root?.FindNode(span, findInsideTrivia: true, getInnermostNodeForTie: true);
+                    var kind = ClassifySyntax(node);
+                    if (kind is null)
+                    {
+                        modelTask ??= document.GetSemanticModelAsync(ct);
+                        var model = await modelTask.ConfigureAwait(false);
+                        kind = model is not null && model.SyntaxTree == tree && IsStaticMethodInvocation(node, span, model, ct)
+                            ? "invocation"
+                            : "other";
+                    }
+                    kindSet.Add(kind);
+                }
             }
 
             rollups.Add(new TypeConsumerFileRollupDto(
@@ -165,11 +179,10 @@ public sealed class TypeConsumersService : ITypeConsumersService
     }
 
     /// <summary>
-    /// Classifies a single reference site by walking the syntax-node ancestor chain. Returns
-    /// one of the documented kinds (<c>using</c>, <c>ctor</c>, <c>inherit</c>, <c>field</c>,
-    /// <c>local</c>) or <c>other</c> when no recognized syntactic context wraps the reference.
+    /// Classifies a single reference site by walking the syntax-node ancestor chain.
+    /// Returns null when a member access requires semantic classification.
     /// </summary>
-    private static string ClassifyKind(SyntaxNode? node)
+    private static string? ClassifySyntax(SyntaxNode? node)
     {
         if (node is null) return "other";
 
@@ -203,11 +216,8 @@ public sealed class TypeConsumersService : ITypeConsumersService
                     return "field";
                 case LocalDeclarationStatementSyntax:
                     return "local";
-                // StaticClass.Method(...) — type name appears as the receiver of a member access
-                // (e.g. AnimalExtensions.Describe(...)). Classify as "invocation" so static-class
-                // consumers are no longer bucketed into the uninformative "other" bucket.
                 case MemberAccessExpressionSyntax:
-                    return "invocation";
+                    return null;
                 // Stop walking once we leave a member declaration boundary so a nested type
                 // reference inside a method body does not bubble up to its containing field
                 // initializer or class declaration accidentally.
@@ -217,5 +227,75 @@ public sealed class TypeConsumersService : ITypeConsumersService
         }
 
         return "other";
+    }
+
+    private static bool IsStaticMethodInvocation(
+        SyntaxNode? reference, TextSpan span, SemanticModel model, CancellationToken ct)
+    {
+        ExpressionSyntax? qualifier = reference switch
+        {
+            SimpleNameSyntax name when name.Identifier.Span == span => name,
+            PredefinedTypeSyntax predefined when predefined.Keyword.Span == span => predefined,
+            _ => null,
+        };
+        if (qualifier is null)
+        {
+            return false;
+        }
+
+        // Bind the named qualifier as a whole when the reference is its rightmost name.
+        qualifier = qualifier.Parent switch
+        {
+            AliasQualifiedNameSyntax alias when alias.Name == qualifier => alias,
+            QualifiedNameSyntax qualified when qualified.Right == qualifier => qualified,
+            MemberAccessExpressionSyntax access when access.Name == qualifier => access,
+            _ => qualifier,
+        };
+        if (!IsNamedTypeQualifier(qualifier, model, ct))
+        {
+            return false;
+        }
+
+        // Follow only type qualification. A value member consumes the qualifying reference,
+        // even if the value is later called or used as a receiver.
+        while (true)
+        {
+            if (qualifier.Parent is QualifiedNameSyntax qualified && qualified.Left == qualifier
+                && IsNamedTypeQualifier(qualified, model, ct))
+            {
+                qualifier = qualified;
+                continue;
+            }
+            if (qualifier.Parent is not MemberAccessExpressionSyntax member || member.Expression != qualifier)
+            {
+                return false;
+            }
+            if (IsNamedTypeQualifier(member, model, ct))
+            {
+                qualifier = member;
+                continue;
+            }
+            if (member.Parent is not InvocationExpressionSyntax call || call.Expression != member)
+            {
+                return false;
+            }
+
+            return model.GetOperation(call, ct) switch
+            {
+                IInvocationOperation { TargetMethod.IsStatic: true } => true,
+                // A dynamic argument can defer overload resolution on a static method group.
+                IDynamicInvocationOperation { Operation: IDynamicMemberReferenceOperation } =>
+                    model.GetMemberGroup(member, ct).OfType<IMethodSymbol>().Any(method => method.IsStatic),
+                _ => false,
+            };
+        }
+    }
+
+    private static bool IsNamedTypeQualifier(ExpressionSyntax syntax, SemanticModel model, CancellationToken ct)
+    {
+        var symbol = syntax is PredefinedTypeSyntax
+            ? model.GetTypeInfo(syntax, ct).Type
+            : model.GetSymbolInfo(syntax, ct).Symbol;
+        return symbol is INamedTypeSymbol { TypeKind: not TypeKind.Error };
     }
 }
