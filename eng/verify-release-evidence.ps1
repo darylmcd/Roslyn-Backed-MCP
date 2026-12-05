@@ -115,19 +115,36 @@ function Test-IsAncestor {
 function Get-FileAtCommit {
     param([Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][string]$Path)
 
-    # Read bytes through a temp file so line endings and a trailing newline survive exactly.
-    $temp = [System.IO.Path]::GetTempFileName()
+    $object = "${Commit}:$Path"
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new('git')
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    foreach ($argument in @('-C', $RepoRoot, 'show', $object)) {
+        $startInfo.ArgumentList.Add($argument)
+    }
+
+    $process = [System.Diagnostics.Process]::Start($startInfo)
     try {
-        $process = Start-Process -FilePath 'git' `
-            -ArgumentList @('-C', $RepoRoot, 'show', "${Commit}:$Path") `
-            -RedirectStandardOutput $temp -NoNewWindow -Wait -PassThru
-        if ($process.ExitCode -ne 0) {
-            throw "git show ${Commit}:$Path failed with exit code $($process.ExitCode)."
+        $buffer = [System.IO.MemoryStream]::new()
+        try {
+            # Drain raw stdout through EOF without rebuilding lines or consuming a BOM.
+            $process.StandardOutput.BaseStream.CopyTo($buffer)
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) {
+                throw "git show $object failed with exit code $($process.ExitCode)."
+            }
+            $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+            return $utf8.GetString($buffer.ToArray())
         }
-        return [System.IO.File]::ReadAllText($temp, [System.Text.UTF8Encoding]::new($false))
+        catch [System.Text.DecoderFallbackException] {
+            throw "Git blob $object is not valid UTF-8."
+        }
+        finally {
+            $buffer.Dispose()
+        }
     }
     finally {
-        Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+        $process.Dispose()
     }
 }
 
@@ -283,7 +300,8 @@ function Assert-ReleaseOnlyDiff {
     $versionField = "(?<=<Version>|""version"":\s*""|Darylmcd\.RoslynMcp@)$escaped(?=</Version>|"")"
     foreach ($path in $script:VersionFiles) {
         $expected = [regex]::Replace((Get-FileAtCommit -Commit $Base -Path $path), $versionField, $releaseVersion)
-        if ($expected -cne (Get-FileAtCommit -Commit $Release -Path $path)) {
+        $actual = Get-FileAtCommit -Commit $Release -Path $path
+        if (-not [string]::Equals($expected, $actual, [System.StringComparison]::Ordinal)) {
             throw "Release diff edits $path beyond its version fields ($baseVersion -> $releaseVersion)."
         }
     }

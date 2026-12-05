@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using RoslynMcp.Tests.Helpers;
@@ -15,6 +16,7 @@ public sealed class ReleaseEvidenceContractTests
     private const string Repository = "owner/repo";
     private const int PullRequestNumber = 7;
     private const string HeadBranch = "release/v1.1.0";
+    private const string MarketplacePath = ".claude-plugin/marketplace.json";
     private const long BaseRunId = 501;
     private const long ValidateRunId = 601;
 
@@ -22,7 +24,7 @@ public sealed class ReleaseEvidenceContractTests
     [
         "Directory.Build.props",
         ".claude-plugin/plugin.json",
-        ".claude-plugin/marketplace.json",
+        MarketplacePath,
         "manifest.json",
         ".claude-plugin/mcp.json",
         ".claude-plugin/server.json",
@@ -74,6 +76,58 @@ public sealed class ReleaseEvidenceContractTests
             {
                 TestFixtureFileSystem.DeleteDirectoryIfExists(repo.Root);
             }
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("Process")]
+    [DataRow("spaced checkout", null)]
+    [DataRow("CRLF normalized", "edits .claude-plugin/marketplace.json beyond its version fields")]
+    [DataRow("blank line removed", "edits .claude-plugin/marketplace.json beyond its version fields")]
+    [DataRow("final newline added", "edits .claude-plugin/marketplace.json beyond its version fields")]
+    [DataRow("BOM removed", "edits .claude-plugin/marketplace.json beyond its version fields")]
+    [DataRow("canonically equivalent Unicode edit", "edits .claude-plugin/marketplace.json beyond its version fields")]
+    [DataRow("malformed UTF-8", "is not valid UTF-8")]
+    public async Task ReleaseDiff_ComparesExactUtf8GitBlobsAsync(string scenario, string? expectedRefusal)
+    {
+        const string BaseText = "\uFEFF{\r\n\r\n  \"plugins\": [{ \"name\": \"caf\u00E9\", \"version\": \"1.0.0\" }]\r\n}";
+        var releaseText = BaseText.Replace("1.0.0", "1.1.0", StringComparison.Ordinal);
+        releaseText = scenario switch
+        {
+            "CRLF normalized" => releaseText.Replace("\r\n", "\n", StringComparison.Ordinal),
+            "blank line removed" => releaseText.Replace("\r\n\r\n", "\r\n", StringComparison.Ordinal),
+            "final newline added" => releaseText + "\r\n",
+            "BOM removed" => releaseText[1..],
+            "canonically equivalent Unicode edit" => releaseText.Replace("\u00E9", "e\u0301", StringComparison.Ordinal),
+            _ => releaseText,
+        };
+        var baseBytes = Encoding.UTF8.GetBytes(BaseText);
+        var releaseBytes = Encoding.UTF8.GetBytes(releaseText);
+        if (scenario == "malformed UTF-8")
+        {
+            baseBytes = [.. baseBytes, 0xFF];
+            releaseBytes = [.. releaseBytes, 0xFF];
+        }
+
+        var repo = await CreateRepositoryAsync(
+            _ => { },
+            marketplace: new MarketplaceBlobs(baseBytes, releaseBytes, UseSpacedCheckout: scenario == "spaced checkout"));
+        try
+        {
+            var result = await RunEvidenceAsync(repo, null, "-Check", "ReleaseDiff", "-BaseSha", repo.BaseSha, "-ReleaseSha", repo.HeadSha);
+            AssertOutcome(scenario, result, expectedRefusal);
+            if (scenario == "malformed UTF-8")
+            {
+                StringAssert.Contains(Collapse(result.AllOutput), $"{repo.BaseSha}:{MarketplacePath}");
+            }
+            if (expectedRefusal is null)
+            {
+                StringAssert.Contains(result.AllOutput, "is release-only: 1.0.0 -> 1.1.0, 1 consumed fragment(s).");
+            }
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(repo.Root);
         }
     }
 
@@ -231,10 +285,11 @@ public sealed class ReleaseEvidenceContractTests
     private static async Task<FixtureRepository> CreateRepositoryAsync(
         Action<string> mutateRelease,
         bool divergentHead = false,
-        bool offMain = false)
+        bool offMain = false,
+        MarketplaceBlobs? marketplace = null)
     {
         var root = Path.Combine(TestTempRoot.Current, nameof(ReleaseEvidenceContractTests), Guid.NewGuid().ToString("N"));
-        var work = Path.Combine(root, "work");
+        var work = Path.Combine(root, marketplace?.UseSpacedCheckout == true ? "work with spaces" : "work");
         var origin = Path.Combine(root, "origin.git");
         Directory.CreateDirectory(work);
         await GitAsync(root, "init", "--quiet", "--bare", origin);
@@ -254,15 +309,23 @@ public sealed class ReleaseEvidenceContractTests
         var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
         Directory.CreateDirectory(Path.Combine(work, "eng"));
         File.Copy(Path.Combine(repositoryRoot, "eng", "verify-release-evidence.ps1"), Path.Combine(work, "eng", "verify-release-evidence.ps1"));
-        WriteBaseFiles(work);
+        WriteBaseFiles(work, marketplace?.Base);
         await CommitAllAsync(work, "base");
         var baseSha = await GitLineAsync(work, "rev-parse", "HEAD");
+        if (marketplace is not null)
+        {
+            await AssertCommittedMarketplaceAsync(work, baseSha);
+        }
 
         await GitAsync(work, "checkout", "--quiet", "-b", HeadBranch);
-        Bump(work);
+        Bump(work, marketplace?.Release);
         mutateRelease(work);
         await CommitAllAsync(work, "release: v1.1.0");
         var headSha = await GitLineAsync(work, "rev-parse", "HEAD");
+        if (marketplace is not null)
+        {
+            await AssertCommittedMarketplaceAsync(work, headSha);
+        }
 
         await GitAsync(work, "checkout", "--quiet", "main");
         await GitAsync(work, "merge", "--quiet", "--squash", HeadBranch);
@@ -279,7 +342,7 @@ public sealed class ReleaseEvidenceContractTests
         return new FixtureRepository(root, work, baseSha, headSha, releaseSha);
     }
 
-    private static void WriteBaseFiles(string work)
+    private static void WriteBaseFiles(string work, byte[]? marketplace)
     {
         void Write(string relative, string text)
         {
@@ -290,7 +353,14 @@ public sealed class ReleaseEvidenceContractTests
 
         Write("Directory.Build.props", "<Project>\n  <PropertyGroup>\n    <Version>1.0.0</Version>\n  </PropertyGroup>\n</Project>\n");
         Write(".claude-plugin/plugin.json", "{\n  \"name\": \"x\",\n  \"version\": \"1.0.0\",\n  \"description\": \"d\"\n}\n");
-        Write(".claude-plugin/marketplace.json", "{\n  \"plugins\": [\n    {\n      \"name\": \"x\",\n      \"version\": \"1.0.0\"\n    }\n  ]\n}\n");
+        if (marketplace is null)
+        {
+            Write(MarketplacePath, "{\n  \"plugins\": [\n    {\n      \"name\": \"x\",\n      \"version\": \"1.0.0\"\n    }\n  ]\n}\n");
+        }
+        else
+        {
+            File.WriteAllBytes(Path.Combine(work, MarketplacePath), marketplace);
+        }
         Write("manifest.json", "{\n  \"name\": \"x\",\n  \"version\": \"1.0.0\",\n  \"description\": \"d\"\n}\n");
         Write(".claude-plugin/mcp.json", "{\n  \"args\": [\n    \"Darylmcd.RoslynMcp@1.0.0\",\n    \"--source\"\n  ]\n}\n");
         Write(".claude-plugin/server.json", "{\n  \"version\": \"1.0.0\",\n  \"packages\": [\n    {\n      \"version\": \"1.0.0\"\n    }\n  ]\n}\n");
@@ -300,12 +370,19 @@ public sealed class ReleaseEvidenceContractTests
         Write("src/Code.cs", "class Code {}\n");
     }
 
-    private static void Bump(string work)
+    private static void Bump(string work, byte[]? marketplace)
     {
         foreach (var relative in VersionFiles)
         {
             var path = Path.Combine(work, relative.Replace('/', Path.DirectorySeparatorChar));
-            File.WriteAllText(path, File.ReadAllText(path).Replace("1.0.0", "1.1.0", StringComparison.Ordinal));
+            if (relative == MarketplacePath && marketplace is not null)
+            {
+                File.WriteAllBytes(path, marketplace);
+            }
+            else
+            {
+                File.WriteAllText(path, File.ReadAllText(path).Replace("1.0.0", "1.1.0", StringComparison.Ordinal));
+            }
         }
 
         var changelog = Path.Combine(work, "CHANGELOG.md");
@@ -314,6 +391,13 @@ public sealed class ReleaseEvidenceContractTests
             "## [Unreleased]\n\n## [1.1.0] - 2026-02-01\n\n### Fixed\n\n- **Fixed:** a.\n\n",
             StringComparison.Ordinal));
         File.Delete(Path.Combine(work, "changelog.d", "fix-a.md"));
+    }
+
+    private static async Task AssertCommittedMarketplaceAsync(string work, string commit)
+    {
+        var workingBlob = await GitLineAsync(work, "hash-object", "--no-filters", MarketplacePath);
+        var committedBlob = await GitLineAsync(work, "rev-parse", $"{commit}:{MarketplacePath}");
+        Assert.AreEqual(workingBlob, committedBlob, $"Fixture must commit the exact bytes of {MarketplacePath}.");
     }
 
     private static async Task CommitAllAsync(string work, string message)
@@ -408,6 +492,8 @@ public sealed class ReleaseEvidenceContractTests
     }
 
     private sealed record FixtureRepository(string Root, string Work, string BaseSha, string HeadSha, string ReleaseSha);
+
+    private sealed record MarketplaceBlobs(byte[] Base, byte[] Release, bool UseSpacedCheckout);
 
     private sealed record DiffCase(string Name, Action<string> MutateRelease, string? ExpectedRefusal);
 
