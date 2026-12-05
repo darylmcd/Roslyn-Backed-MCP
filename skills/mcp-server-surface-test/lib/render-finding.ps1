@@ -64,7 +64,7 @@ $ErrorActionPreference = 'Stop'
 # of the string for readability; those need a separate doc-edit pass on rename, but the
 # load-bearing routing logic stays correct from this constant alone.
 
-$script:UpstreamRepo     = 'darylmcd/Roslyn-Backed-MCP'
+$script:UpstreamRepo     = 'sight-picture/Roslyn-Backed-MCP'
 $script:MaintainerLogin  = ($script:UpstreamRepo -split '/', 2)[0]
 $script:SecurityAdvisoryUrl = "https://github.com/$($script:UpstreamRepo)/security/advisories/new"
 

@@ -20,4 +20,4 @@
 
 - The five live endpoints form the file's code-quality cluster and share alias/smoke tests distinct from dependency and search tools.
 
-- PR #1883 and ADR 0011 removed the old duplicate-code alias. Preserve the [historic alias parity suite](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/8f5a8e09e3124a1804944d2f79f1141705ad514c/tests/RoslynMcp.Tests/AliasToolsTests.cs) as pre-v5 evidence.
+- PR #1883 and ADR 0011 removed the old duplicate-code alias. Preserve the [historic alias parity suite](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/8f5a8e09e3124a1804944d2f79f1141705ad514c/tests/RoslynMcp.Tests/AliasToolsTests.cs) as pre-v5 evidence.

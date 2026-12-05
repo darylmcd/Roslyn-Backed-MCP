@@ -7,7 +7,7 @@ body:
       value: |
         Use this template to file a finding produced by `/mcp-server-surface-test` running against your own C# repo. The shipped skill renders the body block below; you can paste it as-is when filing manually, or pass `--auto-file` to have the skill call `gh issue create` for you.
 
-        **Do not file P0 or `area: security` findings here.** Both `--auto-file` and `/backlog-intake --publish` refuse to file those publicly. Use the [GitHub security advisory](https://github.com/darylmcd/Roslyn-Backed-MCP/security/advisories/new) flow instead — see [SECURITY.md](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/SECURITY.md) for the full pre-disclosure path.
+        **Do not file P0 or `area: security` findings here.** Both `--auto-file` and `/backlog-intake --publish` refuse to file those publicly. Use the [GitHub security advisory](https://github.com/sight-picture/Roslyn-Backed-MCP/security/advisories/new) flow instead — see [SECURITY.md](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/SECURITY.md) for the full pre-disclosure path.
 
   - type: input
     id: id

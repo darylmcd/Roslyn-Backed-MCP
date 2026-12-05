@@ -21,23 +21,23 @@ Consumer-facing audit of the Roslyn MCP server's live surface against your loade
 ## Privacy and safety
 
 - **What stays local by default.** All audit evidence — the prose report and the promotion scorecard JSON (full tier only) — is written to your repo's `audit-reports/` directory. Nothing leaves your machine unless you pass `--auto-file`.
-- **What `--auto-file` sends.** The skill calls `gh issue create` against `https://github.com/darylmcd/Roslyn-Backed-MCP` with the rendered finding envelope (id, severity, area, anchors, finding/repro/proposed-fix). The body fields contain code paths and behaviour observations from your repo. **Review the printed finding bodies before passing `--auto-file` if any of that is sensitive.**
+- **What `--auto-file` sends.** The skill calls `gh issue create` against `https://github.com/sight-picture/Roslyn-Backed-MCP` with the rendered finding envelope (id, severity, area, anchors, finding/repro/proposed-fix). The body fields contain code paths and behaviour observations from your repo. **Review the printed finding bodies before passing `--auto-file` if any of that is sensitive.**
 - **No telemetry.** The skill does not phone home, does not collect usage statistics, does not call any URL other than the GitHub API on `--auto-file` (and only when you opt in).
 - **`gh` is required for `--auto-file`.** If `gh` is missing or not authenticated, the skill falls back to stdout-print and emits one warning line.
 
 ### Pre-disclosure / security findings
 
-Findings whose `severity == P0` OR `area == security` are **never** auto-filed, regardless of the `--auto-file` flag. They print to stdout with a banner directing the operator to file a private disclosure via [GitHub security advisories](https://github.com/darylmcd/Roslyn-Backed-MCP/security/advisories/new) instead.
+Findings whose `severity == P0` OR `area == security` are **never** auto-filed, regardless of the `--auto-file` flag. They print to stdout with a banner directing the operator to file a private disclosure via [GitHub security advisories](https://github.com/sight-picture/Roslyn-Backed-MCP/security/advisories/new) instead.
 
 This refusal is non-negotiable. The intent is to prevent a vulnerability from leaking to a public Issue before it is fixed.
 
 ## Sharing findings
 
-GitHub Issues at https://github.com/darylmcd/Roslyn-Backed-MCP are the public funnel for accepted findings. If you find something worth sharing:
+GitHub Issues at https://github.com/sight-picture/Roslyn-Backed-MCP are the public funnel for accepted findings. If you find something worth sharing:
 
 1. Run `/mcp-server-surface-test --quick` (fast path) or `/mcp-server-surface-test --full` (comprehensive).
 2. Review the finding bodies the skill prints to stdout.
-3. Either copy/paste them into the [Surface-test finding](https://github.com/darylmcd/Roslyn-Backed-MCP/issues/new?template=mcp-server-surface-test-finding.yml) issue template manually, or pass `--auto-file` and the skill calls `gh issue create` with the same body bytes.
+3. Either copy/paste them into the [Surface-test finding](https://github.com/sight-picture/Roslyn-Backed-MCP/issues/new?template=mcp-server-surface-test-finding.yml) issue template manually, or pass `--auto-file` and the skill calls `gh issue create` with the same body bytes.
 
 The default print-to-stdout flow is the recommended starting point — it lets you review what the skill found before anything goes public.
 
@@ -48,9 +48,9 @@ The triage labels (`area:tools`, `area:perf`, `severity:P2`, etc.) are seeded vi
 Findings whose `severity == P0` OR `area == security` are **never** auto-filed, regardless of the `--auto-file` flag. They print to stdout with this banner:
 
 > **SECURITY / P0 finding — DO NOT FILE PUBLICLY.**
-> Escalate via GitHub security advisories: https://github.com/darylmcd/Roslyn-Backed-MCP/security/advisories/new
+> Escalate via GitHub security advisories: https://github.com/sight-picture/Roslyn-Backed-MCP/security/advisories/new
 
-This refusal is non-negotiable. The intent is to prevent a vulnerability from leaking to a public Issue before it is fixed. See [SECURITY.md](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/SECURITY.md) for the full pre-disclosure path.
+This refusal is non-negotiable. The intent is to prevent a vulnerability from leaking to a public Issue before it is fixed. See [SECURITY.md](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/SECURITY.md) for the full pre-disclosure path.
 
 ## Hard rules
 

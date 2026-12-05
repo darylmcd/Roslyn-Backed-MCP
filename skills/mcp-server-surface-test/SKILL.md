@@ -1,7 +1,7 @@
 ---
 name: mcp-server-surface-test
 installed_as: roslyn-mcp:mcp-server-surface-test
-description: "Consumer-facing audit of the Roslyn MCP server's live surface against a loaded C# repo. Two run tiers: `--quick` (read-only smoke pass, ~15 min) and `--full` (default; comprehensive sweep including disposable-worktree apply round-trips and the experimental-promotion scorecard, ~90–180 min). Findings print to stdout by default for non-maintainers; the repo owner (`darylmcd`) auto-files each finding as a GitHub Issue at https://github.com/darylmcd/Roslyn-Backed-MCP. Pass `--auto-file` to force-enable or `--no-auto-file` to force-disable. Requires the Roslyn MCP server, resolved at run start by calling each tool whose name ends in `server_info` until one returns a Roslyn-shaped response and then pinning that prefix for every later call; halts if the server is not callable rather than running a non-MCP fallback. Use to validate that the server's tools, resources, and prompts behave as documented against your own C# codebase, and to share findings back upstream."
+description: "Consumer-facing audit of the Roslyn MCP server's live surface against a loaded C# repo. Two run tiers: `--quick` (read-only smoke pass, ~15 min) and `--full` (default; comprehensive sweep including disposable-worktree apply round-trips and the experimental-promotion scorecard, ~90–180 min). Findings print to stdout by default for non-maintainers; the repo owner (`darylmcd`) auto-files each finding as a GitHub Issue at https://github.com/sight-picture/Roslyn-Backed-MCP. Pass `--auto-file` to force-enable or `--no-auto-file` to force-disable. Requires the Roslyn MCP server, resolved at run start by calling each tool whose name ends in `server_info` until one returns a Roslyn-shaped response and then pinning that prefix for every later call; halts if the server is not callable rather than running a non-MCP fallback. Use to validate that the server's tools, resources, and prompts behave as documented against your own C# codebase, and to share findings back upstream."
 user-invocable: true
 argument-hint: "[<target-repo-path>] [--quick | --full | --cleanup-only] [--output-mode=findings | fragments] [--auto-file | --no-auto-file] [--no-worktree] [--single-agent]"
 ---
@@ -70,7 +70,7 @@ Default: `findings` — Phase 19 emits stdout / GitHub Issues per the maintainer
 
 ### `--auto-file` / `--no-auto-file` (findings mode only)
 
-The auto-file default is **maintainer-aware**: the skill probes the operator's GitHub identity and auto-files when the operator owns the upstream repo. Findings always go to `https://github.com/darylmcd/Roslyn-Backed-MCP` regardless of the audited repo, since findings are about the MCP server itself and the audited repo is just a fixture. These flags have no effect under `--output-mode=fragments` — fragments mode skips the GitHub-Issues handoff entirely.
+The auto-file default is **maintainer-aware**: the skill probes the operator's GitHub identity and auto-files when the operator owns the upstream repo. Findings always go to `https://github.com/sight-picture/Roslyn-Backed-MCP` regardless of the audited repo, since findings are about the MCP server itself and the audited repo is just a fixture. These flags have no effect under `--output-mode=fragments` — fragments mode skips the GitHub-Issues handoff entirely.
 
 **Maintainer detection (run once per invocation, before Phase 19):**
 
@@ -87,7 +87,7 @@ Dot-source `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/lib/render-find
 - `--no-auto-file` — force-disable auto-filing. Always emit to stdout, even when the maintainer is detected. Use this for a dry-run on the maintainer's own machine.
 - **Conflict:** `--auto-file` and `--no-auto-file` together → stop and report; pick one.
 
-**Refusal contract — load-bearing pre-disclosure safeguard:** the skill does **not** call `gh issue create` for any finding whose `severity == P0` or whose `area == security`. Such findings print to stdout with this header line: `**SECURITY / P0 finding — DO NOT FILE PUBLICLY.** Escalate via GitHub security advisories at https://github.com/darylmcd/Roslyn-Backed-MCP/security/advisories/new`. The refusal applies regardless of detected identity, `--auto-file`, or `--no-auto-file`.
+**Refusal contract — load-bearing pre-disclosure safeguard:** the skill does **not** call `gh issue create` for any finding whose `severity == P0` or whose `area == security`. Such findings print to stdout with this header line: `**SECURITY / P0 finding — DO NOT FILE PUBLICLY.** Escalate via GitHub security advisories at https://github.com/sight-picture/Roslyn-Backed-MCP/security/advisories/new`. The refusal applies regardless of detected identity, `--auto-file`, or `--no-auto-file`.
 
 ### Reject
 
@@ -118,7 +118,7 @@ Persist the audit draft after each phase as the prompt instructs — the canonic
 After the audit phases complete, the prompt's final finding-emission phase walks every actionable finding (entries in *MCP server issues* or *Improvement suggestions* with a concrete fix sketch) and renders each through one shared envelope:
 
 - **Stdout-print path** (non-maintainer default, or when `--no-auto-file` is passed): print each finding to stdout as a ready-to-paste GitHub Issue body. The render block is `## TITLE`, label list, and the structured body fields (`id`, `source-repo`, `severity`, `area`, `server-version`, `anchors`, `finding`, `repro`, `proposed-fix`).
-- **Auto-file path** (maintainer default — `gh api user --jq .login` == `darylmcd` — or when `--auto-file` is passed): call `gh issue create --repo darylmcd/Roslyn-Backed-MCP --title <title> --label <area:X,severity:Y> --body-file <tempfile>` per finding, except those refused by the P0/security refusal contract (Step 2) and those filtered by the dedup pre-check (Step 5a). Refused findings still print to stdout with the security-advisory escalation banner.
+- **Auto-file path** (maintainer default — `gh api user --jq .login` == `darylmcd` — or when `--auto-file` is passed): call `gh issue create --repo sight-picture/Roslyn-Backed-MCP --title <title> --label <area:X,severity:Y> --body-file <tempfile>` per finding, except those refused by the P0/security refusal contract (Step 2) and those filtered by the dedup pre-check (Step 5a). Refused findings still print to stdout with the security-advisory escalation banner.
 
 ## Step 5a — Dedup pre-check against existing GitHub Issues (auto-file path)
 
@@ -129,7 +129,7 @@ For each finding about to be filed:
 1. **Compute a search key** from the finding's title. The tool name is the most stable identifier — e.g., for the title `[audit] goto_type_definition throws for BCL/metadata-only types instead of returning structured no-source result`, the key is `goto_type_definition`. For findings that span multiple tools or skills, use the first tool name plus one or two distinguishing symptom keywords.
 2. **Query existing issues:**
    ```bash
-   gh issue list --repo darylmcd/Roslyn-Backed-MCP \
+   gh issue list --repo sight-picture/Roslyn-Backed-MCP \
      --state all \
      --search "<search-key> in:title" \
      --json number,state,title,labels --limit 10

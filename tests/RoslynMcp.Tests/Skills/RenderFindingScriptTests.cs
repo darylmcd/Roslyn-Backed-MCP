@@ -177,7 +177,7 @@ public sealed class RenderFindingScriptTests
         // renderer emits it correctly.
         StringAssert.Contains(result.StdOut, "DO NOT FILE PUBLICLY",
             "Render-FindingIssue must prepend the SECURITY/P0 banner to the body when the finding is refused. Defense in depth — even a misconfigured caller that ignores `refusedPublic` ships the warning to whatever destination it picks.");
-        StringAssert.Contains(result.StdOut, "https://github.com/darylmcd/Roslyn-Backed-MCP/security/advisories/new",
+        StringAssert.Contains(result.StdOut, "https://github.com/sight-picture/Roslyn-Backed-MCP/security/advisories/new",
             "The refusal banner must direct the operator to GitHub security advisories — that is the documented private-disclosure path.");
     }
 

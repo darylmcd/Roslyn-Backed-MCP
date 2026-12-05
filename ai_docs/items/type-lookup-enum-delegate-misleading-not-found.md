@@ -1,6 +1,6 @@
 # type-lookup-enum-delegate-misleading-not-found — Four type lookups still report "not found" for a selected enum or delegate
 
-**row:** `type-lookup-enum-delegate-misleading-not-found` · **pri:** `Medium` · **size:** `M` · **verified:** `82be4c9b0e7f752e0d899554b037d175a2f6dfcd`
+**row:** `type-lookup-enum-delegate-misleading-not-found` · **pri:** `Defer` · **size:** `M`
 
 ## Anchors
 
@@ -25,3 +25,9 @@
 ## Context
 
 Same mechanism as relocation-selected-enum-delegate-reported-not-found: reuse `UnsupportedTypeKindRefusal` (added by that PR); one commit and one verdict per checkbox.
+
+## Notes
+
+5.x screen at 44c41b5e: TypeExtractionService.cs:44–46 throws a plain InvalidOperationException, and ToolErrorHandler.cs:151–170 translates it to generic InvalidOperation guidance on stable extract_type_preview (ServerSurfaceCatalog.Refactoring.cs:34). The required UnsupportedTypeKindRefusal guidance changes published message text. Rule 1 does not allow this change and Rule 2 does not apply because the current public message contains no caller datum to remove. The experimental extract-interface, split-class, extract-and-wire and dependency-inversion paths do not remove the stable companion requirement. Reopen the complete row at the next operator-approved major with an ADR, migration note and raw-wire checks in both protocol eras. Preserve the stable genuine-miss behavior and structured blockingDependencies member names.
+
+Source-only release screening, no new wire witness: ToolErrorHandler uses "The operation is not valid in the current state. Check the tool contract and retry." for plain InvalidOperationException messages without a special marker. The requested authored kind-specific refusal substitutes published guidance. Quote the exact before/after envelopes when qualifying the major change.

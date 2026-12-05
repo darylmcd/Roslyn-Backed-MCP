@@ -23,5 +23,5 @@
 ## Context
 
 - regression_shape: contract test greps the publish workflow for the unpinned download and for the missing hash step.
-- Counterargument weighed: official org binary over TLS and the registry docs recommend this command; cost is a bump chore Dependabot cannot track. The job is the only one holding the OIDC identity for the io.github.darylmcd/* namespace.
+- Counterargument weighed: official org binary over TLS and the registry docs recommend this command; cost is a bump chore Dependabot cannot track. The job is the only one holding the OIDC identity for the io.github.sight-picture/* namespace.
 - `gh api .../actions/secrets` lists NUGET_API_KEY only; the registry job needs no secret, so OIDC is the asset at risk.

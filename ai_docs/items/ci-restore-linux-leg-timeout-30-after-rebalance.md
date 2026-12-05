@@ -26,4 +26,4 @@
 
 ## Notes
 
-PR #2097 merged as `d3802cc5aefe19aa55597f8e52a329e381186ede`. Hosted run [`43774416634`](https://github.com/darylmcd/Roslyn-Backed-MCP/actions/runs/43774416634) passed `validate`. Linux jobs finished in 21:19, 20:39, 21:13, 21:37, a 0:58 spread.
+PR #2097 merged as `d3802cc5aefe19aa55597f8e52a329e381186ede`. Hosted run [`43774416634`](https://github.com/sight-picture/Roslyn-Backed-MCP/actions/runs/43774416634) passed `validate`. Linux jobs finished in 21:19, 20:39, 21:13, 21:37, a 0:58 spread.

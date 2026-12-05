@@ -34,8 +34,8 @@
 
 | Evidence | Meaning / limit |
 |---|---|
-| [Unmerged graph helper](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/0062d60ca47a0b08d56d1c91feac333b67de876a/src/RoslynMcp.Roslyn/Services/RestoreProjectGraph.cs) | Preserved branch proposal only; absent from main. |
-| [Unmerged graph regression](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/0062d60ca47a0b08d56d1c91feac333b67de876a/tests/RoslynMcp.Tests/Workspace/WorkspaceForkReviewedGraphTests.cs) | Preserved branch tests only; absent from main. |
+| [Unmerged graph helper](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/0062d60ca47a0b08d56d1c91feac333b67de876a/src/RoslynMcp.Roslyn/Services/RestoreProjectGraph.cs) | Preserved branch proposal only; absent from main. |
+| [Unmerged graph regression](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/0062d60ca47a0b08d56d1c91feac333b67de876a/tests/RoslynMcp.Tests/Workspace/WorkspaceForkReviewedGraphTests.cs) | Preserved branch tests only; absent from main. |
 | restore-fork-red.log; e2-causal-initial-red.log | Public producer loses reviewed reference/root behavior; strict token guard is a separate observed refusal. |
 | Published PR1826 at0062d60c | Preserved proposed graph work only. Hosted failures and incomplete native Compile/import/authority qualification prohibit landing this bundle. |
 | e2-native-default-policy-old-causal.log/current-causal.log | 24 cases:18 failed/6 passed; distinguish15 policy failures from3 undo failures. No post1828 qualification claim. |
