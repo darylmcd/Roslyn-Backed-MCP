@@ -200,7 +200,7 @@ public sealed class FixAllEquivalenceKeyIntegrationTests
     }
 
     [TestMethod]
-    public async Task AnalyzerFixAll_VerifiesResidualOccurrenceAfterCandidateRemovesAnalyzerReference()
+    public async Task AnalyzerFixAll_SourceOnlyPartialReportsTheResidualOccurrence()
     {
         using var fixture = new Fixture(AnalyzerFixture.Partial);
         var original = fixture.Solution;
@@ -220,11 +220,67 @@ public sealed class FixAllEquivalenceKeyIntegrationTests
         var entry = fixture.Store.Retrieve(preview.PreviewToken);
         Assert.IsNotNull(entry);
         var candidate = entry.Value.ModifiedSolution;
-        Assert.HasCount(0, candidate.GetProject(project.Id)!.AnalyzerReferences);
-        var restored = candidate.AddAnalyzerReference(project.Id, project.AnalyzerReferences.Single());
-        var after = await fixture.GetAnalyzerDiagnosticsAsync(project.Name, restored);
+        var after = await fixture.GetAnalyzerDiagnosticsAsync(project.Name, candidate);
         AssertAnalyzerOccurrences(after, [residual.FilePath!]);
         Assert.AreEqual(before.Single(row => row.FilePath == residual.FilePath).Location, after.Single().Location);
+    }
+
+    [TestMethod]
+    public async Task CandidateCollection_RetainsOriginalAnalyzerAfterCandidateRemovesReference()
+    {
+        using var fixture = new Fixture(AnalyzerFixture.Partial);
+        var target = fixture.FirstDocument;
+        var project = target.Project;
+        var residual = project.Documents.Last();
+        var original = fixture.Solution;
+        var context = new FixAllDiagnosticCollectionContext("fixture", original, SentinelDiagnosticId,
+            FixAllScope.Project, target, project, []);
+        var candidate = (await RemoveFirstOccurrenceAsync(original, project, CancellationToken.None))
+            .RemoveAnalyzerReference(project.Id, project.AnalyzerReferences.Single());
+
+        Assert.HasCount(0, candidate.GetProject(project.Id)!.AnalyzerReferences);
+        var result = await new FixAllDiagnosticCollector(fixture.Cache).CollectCandidateAsync(
+            context, candidate, CancellationToken.None);
+        Assert.IsNotNull(result);
+        var remaining = result.Single();
+        Assert.AreEqual(residual.Id, remaining.Key.Id);
+        var diagnostic = remaining.Value.Single();
+        Assert.AreEqual(SentinelDiagnosticId, diagnostic.Id);
+        Assert.AreEqual(new LinePosition(0, 27), diagnostic.Location.GetLineSpan().StartLinePosition);
+    }
+
+    [TestMethod]
+    [DataRow("additional-add")]
+    [DataRow("additional-change")]
+    [DataRow("additional-remove")]
+    [DataRow("config-add")]
+    [DataRow("config-change")]
+    [DataRow("config-remove")]
+    [DataRow("project-reference-add")]
+    [DataRow("project-reference-remove")]
+    [DataRow("solution-reference-add")]
+    [DataRow("solution-reference-remove")]
+    [DataRow("new-project-additional")]
+    public async Task AnalyzerFixAll_RefusesSourceEditWithUnrepresentedAnalyzerInputChange(string mutation)
+    {
+        using var fixture = new Fixture(AnalyzerFixture.PartialWithAnalyzerInputs);
+        var original = fixture.Solution;
+        var target = fixture.FirstDocument;
+        var project = target.Project;
+        var residual = project.Documents.Last();
+        AssertAnalyzerOccurrences(await fixture.GetAnalyzerDiagnosticsAsync(project.Name),
+            [target.FilePath!, residual.FilePath!]);
+        var preview = await fixture.CreateService(new UnusedVariableProvider("key", behavior: "partial",
+                diagnosticId: SentinelDiagnosticId, analyzerInputMutation: mutation))
+            .PreviewFixAllAsync("fixture", SentinelDiagnosticId, "project", null, project.Name, CancellationToken.None);
+
+        Assert.IsTrue(string.IsNullOrEmpty(preview.PreviewToken),
+            $"Mutation {mutation} reported {preview.FixedCount} fixed and {preview.Changes.Count} displayed changes.");
+        Assert.AreEqual(0, preview.FixedCount);
+        Assert.HasCount(0, preview.Changes);
+        Assert.AreEqual("The provider changed analyzer references, additional files, or analyzer configuration. "
+            + "No verified FixAll preview is available; use code_fix_preview on individual occurrences.", preview.GuidanceMessage);
+        Assert.AreSame(original, fixture.Solution);
     }
 
     private static void AssertAnalyzerOccurrences(IReadOnlyList<DiagnosticDto> rows, string[] paths)
@@ -294,7 +350,7 @@ public sealed class FixAllEquivalenceKeyIntegrationTests
 
     private const string SentinelDiagnosticId = DiagnosticQueryServiceRegressionTests.FixAllDiagnosticId;
 
-    private enum AnalyzerFixture { None, MultipleReferences, AdditionalFile, Partial }
+    private enum AnalyzerFixture { None, MultipleReferences, AdditionalFile, Partial, PartialWithAnalyzerInputs }
 
     private sealed class Fixture : IDisposable
     {
@@ -333,12 +389,26 @@ public sealed class FixAllEquivalenceKeyIntegrationTests
                     solution = solution.AddAnalyzerReference(projectId,
                         new DiagnosticQueryServiceRegressionTests.InMemoryAnalyzerReference(
                             new DiagnosticQueryServiceRegressionTests.FixAllSentinelAnalyzer(
-                                analyzerFixture == AnalyzerFixture.AdditionalFile)));
+                                analyzerFixture is AnalyzerFixture.AdditionalFile or AnalyzerFixture.PartialWithAnalyzerInputs,
+                                variableName: "first")));
                 }
                 if (analyzerFixture == AnalyzerFixture.AdditionalFile && projectIndex == 0)
                 {
                     solution = solution.AddAdditionalDocument(DocumentId.CreateNewId(projectId), "enabled.txt",
                         SourceText.From("D00.cs"), filePath: Path.Combine(Path.GetTempPath(), "FixAllFixture", "enabled.txt"));
+                }
+                if (analyzerFixture == AnalyzerFixture.PartialWithAnalyzerInputs && projectIndex == 0)
+                {
+                    var directory = Path.Combine(Path.GetTempPath(), "FixAllFixture");
+                    solution = solution
+                        .AddAdditionalDocument(DocumentId.CreateNewId(projectId), "first.txt",
+                            SourceText.From("D00.cs"), filePath: Path.Combine(directory, "first.txt"))
+                        .AddAdditionalDocument(DocumentId.CreateNewId(projectId), "residual.txt",
+                            SourceText.From("D01.cs"), filePath: Path.Combine(directory, "residual.txt"))
+                        .AddAnalyzerConfigDocument(DocumentId.CreateNewId(projectId), ".editorconfig",
+                            SourceText.From("root = true"), filePath: Path.Combine(directory, ".editorconfig"))
+                        .AddAnalyzerReference(new DiagnosticQueryServiceRegressionTests.InMemoryAnalyzerReference(
+                            new DiagnosticQueryServiceRegressionTests.FixAllSentinelAnalyzer(requiresAdditionalFile: true, variableName: "unusedSentinel")));
                 }
             }
             Assert.IsTrue(Workspace.TryApplyChanges(solution));
@@ -381,11 +451,11 @@ public sealed class FixAllEquivalenceKeyIntegrationTests
     }
 
     private sealed class UnusedVariableProvider(string? key, bool mixedKeys = false, string behavior = "fix",
-        string diagnosticId = "CS0168") : CodeFixProvider
+        string diagnosticId = "CS0168", string? analyzerInputMutation = null) : CodeFixProvider
     {
         public override ImmutableArray<string> FixableDiagnosticIds => [diagnosticId];
         public override FixAllProvider GetFixAllProvider() => behavior is "partial"
-            ? new PartialFixAllProvider() : behavior is "no-reduction" or "zero-reduction" or "unchanged" or "missing-project" or "missing-document" or "missing-other-document" or "missing-other-project"
+            ? new PartialFixAllProvider(analyzerInputMutation) : behavior is "no-reduction" or "zero-reduction" or "unchanged" or "missing-project" or "missing-document" or "missing-other-document" or "missing-other-project"
             ? new IneffectiveFixAllProvider(behavior) : WellKnownFixAllProviders.BatchFixer;
 
         public override async Task RegisterCodeFixesAsync(CodeFixContext context)
@@ -403,17 +473,52 @@ public sealed class FixAllEquivalenceKeyIntegrationTests
         }
     }
 
-    private sealed class PartialFixAllProvider : FixAllProvider
+    private static async Task<Solution> RemoveFirstOccurrenceAsync(
+        Solution solution, Project project, CancellationToken cancellationToken)
+    {
+        var document = project.Documents.First();
+        var text = await document.GetTextAsync(cancellationToken);
+        return solution.WithDocumentText(document.Id,
+            SourceText.From(text.ToString().Replace("int first;", "", StringComparison.Ordinal)));
+    }
+
+    private sealed class PartialFixAllProvider(string? mutation) : FixAllProvider
     {
         public override Task<CodeAction?> GetFixAsync(FixAllContext context)
         {
             CodeAction action = CodeAction.Create("Fix one occurrence", async ct =>
             {
-                var document = context.Project.Documents.First();
-                var text = await document.GetTextAsync(ct);
-                return context.Solution
-                    .WithDocumentText(document.Id, SourceText.From(text.ToString().Replace("int first;", "", StringComparison.Ordinal)))
-                    .RemoveAnalyzerReference(context.Project.Id, context.Project.AnalyzerReferences.Single());
+                var project = context.Project;
+                var candidate = await RemoveFirstOccurrenceAsync(context.Solution, project, ct);
+                if (mutation is null)
+                    return candidate;
+
+                var directory = Path.GetDirectoryName(project.Documents.First().FilePath)!;
+                var residualInput = project.AdditionalDocuments.Single(document => document.Name == "residual.txt").Id;
+                var config = project.AnalyzerConfigDocuments.Single().Id;
+                var analyzer = new DiagnosticQueryServiceRegressionTests.InMemoryAnalyzerReference(
+                    new DiagnosticQueryServiceRegressionTests.FixAllSentinelAnalyzer(requiresAdditionalFile: true, variableName: "first"));
+                var addedProjectId = ProjectId.CreateNewId();
+                return mutation switch
+                {
+                    "additional-add" => candidate.AddAdditionalDocument(DocumentId.CreateNewId(project.Id), "extra.txt",
+                        SourceText.From("unmatched"), filePath: Path.Combine(directory, "extra.txt")),
+                    "additional-change" => candidate.WithAdditionalDocumentText(residualInput, SourceText.From("unmatched")),
+                    "additional-remove" => candidate.RemoveAdditionalDocument(residualInput),
+                    "config-add" => candidate.AddAnalyzerConfigDocument(DocumentId.CreateNewId(project.Id), "extra.globalconfig",
+                        SourceText.From($"is_global = true\ndotnet_diagnostic.{SentinelDiagnosticId}.severity = none"),
+                        filePath: Path.Combine(directory, "extra.globalconfig")),
+                    "config-change" => candidate.WithAnalyzerConfigDocumentText(config,
+                        SourceText.From($"root = true\n[*.cs]\ndotnet_diagnostic.{SentinelDiagnosticId}.severity = none")),
+                    "config-remove" => candidate.RemoveAnalyzerConfigDocument(config),
+                    "project-reference-add" => candidate.AddAnalyzerReference(project.Id, analyzer),
+                    "project-reference-remove" => candidate.RemoveAnalyzerReference(project.Id, project.AnalyzerReferences.Single()),
+                    "solution-reference-add" => candidate.AddAnalyzerReference(analyzer),
+                    "solution-reference-remove" => candidate.RemoveAnalyzerReference(candidate.AnalyzerReferences.Single()),
+                    "new-project-additional" => candidate.AddProject(addedProjectId, "Extra", "Extra", LanguageNames.CSharp)
+                        .AddAdditionalDocument(DocumentId.CreateNewId(addedProjectId), "extra.txt", SourceText.From("unmatched")),
+                    _ => throw new ArgumentException("Unexpected fixture mutation."),
+                };
             }, context.CodeActionEquivalenceKey);
             return Task.FromResult<CodeAction?>(action);
         }

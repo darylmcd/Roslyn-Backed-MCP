@@ -784,7 +784,7 @@ public sealed class DiagnosticQueryServiceRegressionTests
     }
 
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
-    internal sealed class FixAllSentinelAnalyzer(bool requiresAdditionalFile) : DiagnosticAnalyzer
+    internal sealed class FixAllSentinelAnalyzer(bool requiresAdditionalFile, string variableName) : DiagnosticAnalyzer
     {
         private static readonly DiagnosticDescriptor Rule = new(FixAllDiagnosticId, "Sentinel variable",
             "Sentinel variable", "Testing", DiagnosticSeverity.Warning, isEnabledByDefault: true);
@@ -798,7 +798,7 @@ public sealed class DiagnosticQueryServiceRegressionTests
             context.RegisterSyntaxNodeAction(nodeContext =>
             {
                 var variable = (VariableDeclaratorSyntax)nodeContext.Node;
-                if (variable.Identifier.ValueText != "first")
+                if (variable.Identifier.ValueText != variableName)
                     return;
                 if (requiresAdditionalFile && !nodeContext.Options.AdditionalFiles.Any(file =>
                     file.GetText(nodeContext.CancellationToken)?.ToString() == Path.GetFileName(variable.SyntaxTree.FilePath)))

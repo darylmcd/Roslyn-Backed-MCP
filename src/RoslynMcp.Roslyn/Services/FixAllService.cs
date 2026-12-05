@@ -274,6 +274,13 @@ public sealed class FixAllService : IFixAllService
         }
 
         var newSolution = applyOp.ChangedSolution;
+        // These edits do not appear in the preview diff and would be dropped during rebase.
+        if (HasAnalyzerInputChanges(solution, newSolution, ct))
+        {
+            return BuildUnverifiedPreview(diagnosticId, scope,
+                "The provider changed analyzer references, additional files, or analyzer configuration.");
+        }
+
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         if (changes.Count == 0)
         {
@@ -317,6 +324,46 @@ public sealed class FixAllService : IFixAllService
                 ? $"Fixed {fixedCount} of {totalDiagCount} occurrence(s) of '{diagnosticId}'; {remainingCount} remain. " +
                   "Use code_fix_preview on remaining occurrences to inspect other actions."
                 : null);
+    }
+
+    private static bool HasAnalyzerInputChanges(
+        Solution original, Solution candidate, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!original.AnalyzerReferences.SequenceEqual(candidate.AnalyzerReferences, ReferenceEqualityComparer.Instance))
+        {
+            return true;
+        }
+
+        var changes = candidate.GetChanges(original);
+        foreach (var project in changes.GetAddedProjects().Concat(changes.GetRemovedProjects()))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (project.AnalyzerReferences.Count != 0 ||
+                project.AdditionalDocuments.Any() ||
+                project.AnalyzerConfigDocuments.Any())
+            {
+                return true;
+            }
+        }
+
+        foreach (var change in changes.GetProjectChanges())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!change.OldProject.AnalyzerReferences.SequenceEqual(
+                    change.NewProject.AnalyzerReferences, ReferenceEqualityComparer.Instance) ||
+                change.GetAddedAdditionalDocuments().Any() ||
+                change.GetChangedAdditionalDocuments().Any() ||
+                change.GetRemovedAdditionalDocuments().Any() ||
+                change.GetAddedAnalyzerConfigDocuments().Any() ||
+                change.GetChangedAnalyzerConfigDocuments().Any() ||
+                change.GetRemovedAnalyzerConfigDocuments().Any())
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal readonly record struct FixAllRegistration(bool HasAction, string? EquivalenceKey);
