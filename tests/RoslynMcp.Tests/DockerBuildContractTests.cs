@@ -69,7 +69,9 @@ public sealed class DockerBuildContractTests
 
         var required = new SortedSet<string>(StringComparer.Ordinal)
         {
-            "global.json", "Directory.Build.props", "Directory.Packages.props", "BannedSymbols.txt"
+            "global.json", "Directory.Build.props", "Directory.Packages.props",
+            // The root and src Directory.Build.props files each pass a banned-symbol list to the compiler.
+            "BannedSymbols.txt", "src/BannedSymbols.txt"
         };
         var projects = new Queue<string>();
         projects.Enqueue(FindHostProject(root));
