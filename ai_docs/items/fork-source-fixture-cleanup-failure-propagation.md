@@ -1,6 +1,6 @@
 # fork-source-fixture-cleanup-failure-propagation — Preserve lifecycle fixture failures through cleanup
 
-**row:** `fork-source-fixture-cleanup-failure-propagation` · **pri:** `Medium` · **size:** `S` · **verified:** `847d7f94a4f3565da05208010a1397da04f1047f`
+**row:** `fork-source-fixture-cleanup-failure-propagation` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 
@@ -22,3 +22,7 @@
 - PR1823 hosted run40134012386 Linux1 records only TaskCanceledException from ReapAsync during LastOperationRelease_DuringInitialCancel_DoesNotCompleteShutdownEarly(False), hiding the original failure.
 - The callback-rendezvous defect is fixed independently in PR1823. This row is not a restore dependency.
 - Experimental cleanup rewrite is preserved at `<user>/.codex/scratch/roslyn-remediate-20261023-split/fork-source-cleanup-d8-preserved.cs`, SHA256d8ec61665fd25f2215a0109446c370d9d599ffe8260c436231e8f6f80ae3a10f. It has unresolved ownership findings and is reference material, not an approved solution.
+
+## Notes
+
+Planning at 5cc460898a653065492ed2be36faa228c30e07ec remained blocked before code after cold review. MSTest 4.5.3 buffers TestContext.WriteLine with the runner settings in use; a permanently pending owner never finalizes its TRX. Hosted ci.yml verifies then uploads artifacts/test-results on a returned step failure (observed Linux2 in run 47489752045), but there is no independent Verify process/step ceiling ahead of the outer job timeout, so that never-returning case has no proven upload. Existing fixture APIs cannot both return boundedly and retain arbitrary pending cleanup ownership. Reopen after durable pending labels and observed failures can survive a hard-stalled testhost through an existing or separately approved hosted evidence path, without abandoning cleanup, changing disposal ownership, or weakening test deadlines. No MCP version change is required.
