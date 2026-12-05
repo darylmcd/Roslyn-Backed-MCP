@@ -77,6 +77,89 @@ public sealed class EditorConfigArgumentRefusalWireTests : IsolatedWorkspaceTest
             CollectionAssert.AreEqual(before[file], after[file], file);
     }
 
+
+    [TestMethod]
+    [DataRow("2025-11-25")]
+    [DataRow("2026-07-28")]
+    public async Task EditorConfig_ValidLogicalAssignments_PreserveSuccessWire(string version)
+    {
+        await using var reader = CreateIsolatedWorkspaceCopy();
+        await using var writer = CreateIsolatedWorkspaceCopy();
+        await using var severityWriter = CreateIsolatedWorkspaceCopy();
+        await using var harness = await ProductionParityMcpHarness.CreateAsync(
+            "editorconfig-success", version, services => services.AddSingleton(new SecurityOptions
+            {
+                SanctionedRoots = [reader.RootPath, writer.RootPath, severityWriter.RootPath],
+            }));
+
+        async Task<(JsonObject Frame, string Contents)> CallAsync(
+            IsolatedWorkspaceScope workspace, string original, string tool, Dictionary<string, object?> arguments)
+        {
+            var config = workspace.GetPath("SampleLib", ".editorconfig");
+            await File.WriteAllTextAsync(config, original);
+            var loaded = await harness.Client.CallToolAsync("workspace_load",
+                new Dictionary<string, object?>
+                {
+                    ["path"] = workspace.SolutionPath,
+                    ["autoRestore"] = false,
+                    ["prewarm"] = false,
+                },
+                cancellationToken: CancellationToken.None);
+            Assert.IsFalse(loaded.IsError == true);
+            arguments["workspaceId"] = JsonNode.Parse(loaded.Content.OfType<TextContentBlock>().Single().Text)!["workspaceId"]!.GetValue<string>();
+            arguments["filePath"] = workspace.GetPath("SampleLib", "Dog.cs");
+            var prior = harness.RawServerMessages.Count;
+            await harness.Client.CallToolAsync(tool, arguments, cancellationToken: CancellationToken.None);
+            var frame = harness.RawServerMessages.Skip(prior).Select(raw => JsonNode.Parse(raw)!.AsObject())
+                .Single(node => node.ContainsKey("id") && (node.ContainsKey("result") || node.ContainsKey("error")));
+            return (frame, await File.ReadAllTextAsync(config));
+        }
+
+        const string blank = "[*.cs]\nwire_reader_probe =\n";
+        const string generic = "[*.cs]\u2028# neighbor\u2028wire_writer_probe = original\u2028other_probe = stable\u2028";
+        const string severity = "[*.cs]\u2029# neighbor\u2029dotnet_diagnostic.CA9877.severity = warning\u2029other_probe = stable\u2029";
+        var read = await CallAsync(reader, blank, "get_editorconfig_options", []);
+        var write = await CallAsync(writer, generic, "set_editorconfig_option",
+            new Dictionary<string, object?> { ["key"] = "wire_writer_probe", ["value"] = "updated" });
+        var severityWrite = await CallAsync(severityWriter, severity, "set_diagnostic_severity",
+            new Dictionary<string, object?> { ["diagnosticId"] = "CA9877", ["severity"] = "error" });
+
+        var readPayload = ReadSuccessPayload(read.Frame, version);
+        var writePayload = ReadSuccessPayload(write.Frame, version);
+        var severityPayload = ReadSuccessPayload(severityWrite.Frame, version);
+
+        Assert.AreEqual(blank, read.Contents);
+        var matches = readPayload["options"]!.AsArray()
+            .Where(option => option!["key"]!.GetValue<string>() == "wire_reader_probe").ToArray();
+        Assert.HasCount(1, matches, read.Frame.ToJsonString());
+        Assert.AreEqual("", matches[0]!["value"]!.GetValue<string>());
+        Assert.AreEqual("disk", matches[0]!["source"]!.GetValue<string>());
+        Assert.AreEqual("wire_writer_probe", writePayload["key"]!.GetValue<string>());
+        Assert.AreEqual("updated", writePayload["value"]!.GetValue<string>());
+        Assert.AreEqual(false, writePayload["createdNewFile"]!.GetValue<bool>());
+        Assert.AreEqual(generic.Replace("original", "updated", StringComparison.Ordinal), write.Contents);
+        Assert.AreEqual("dotnet_diagnostic.CA9877.severity", severityPayload["key"]!.GetValue<string>());
+        Assert.AreEqual("error", severityPayload["value"]!.GetValue<string>());
+        Assert.AreEqual(false, severityPayload["createdNewFile"]!.GetValue<bool>());
+        Assert.AreEqual(severity.Replace("warning", "error", StringComparison.Ordinal), severityWrite.Contents);
+    }
+
+    private static JsonObject ReadSuccessPayload(JsonObject frame, string version)
+    {
+        var raw = frame.ToJsonString();
+        Assert.IsNull(frame["error"], raw);
+        var result = frame["result"]!.AsObject();
+        Assert.IsFalse(result["isError"]?.GetValue<bool>() == true, raw);
+        if (version == "2026-07-28")
+            Assert.AreEqual("complete", result["resultType"]?.GetValue<string>(), raw);
+        else
+            Assert.IsFalse(result.ContainsKey("resultType"), raw);
+        var content = result["content"]!.AsArray();
+        Assert.HasCount(1, content);
+        Assert.AreEqual("text", content[0]!["type"]!.GetValue<string>(), raw);
+        return JsonNode.Parse(content[0]!["text"]!.GetValue<string>())!.AsObject();
+    }
+
     private static Dictionary<string, byte[]> Snapshot(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories)
         .ToDictionary(path => Path.GetRelativePath(root, path), File.ReadAllBytes);
 }
