@@ -1,6 +1,6 @@
 # interface-preview-link-repin-refusal-detail — Remove request-derived details from interface preview refusals
 
-**row:** `interface-preview-link-repin-refusal-detail` · **pri:** `Medium` · **size:** `M` · **deps:** `cross-project-public-refusals-echo-input`
+**row:** `interface-preview-link-repin-refusal-detail` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 

@@ -1,9 +1,11 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -81,41 +83,121 @@ public sealed class WorkspaceLoadRestoreFailureWireTests : SharedWorkspaceTestBa
         {
             using var manager = CreateIsolatedManager();
             var status = await manager.LoadAsync(copiedSolutionPath, CancellationToken.None);
-            var restoreRequired = status with { RestoreRequired = true };
             var runner = new HoldingRunner();
             using var executor = new GatedCommandExecutor(
                 manager, runner, NullLogger<GatedCommandExecutor>.Instance);
 
-            var holder = executor.ExecuteAsync(
-                status.WorkspaceId, copiedSolutionPath, ["build"], TimeSpan.FromMinutes(1), CancellationToken.None);
-            await runner.BuildStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await RunRestoreWireBudgetAsync(
+                copiedSolutionPath, status, manager, executor, runner, (task, timeout) => task.WaitAsync(timeout));
+        }
+        finally
+        {
+            DeleteDirectoryIfExists(copiedRoot);
+        }
+    }
 
+    [TestMethod]
+    public async Task RestoreWireBuildSetupTimeout_SettlesHolderBeforeDirectoryCleanup()
+    {
+        var copiedSolutionPath = CreateSampleSolutionCopy();
+        var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
+        try
+        {
+            using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await using var manager = CreateIsolatedManager();
+            var status = await manager.LoadAsync(copiedSolutionPath, guard.Token);
+            var runner = new HoldingRunner(signalBuildStarted: false);
+            await using var executor = new GatedCommandExecutor(
+                manager, runner, NullLogger<GatedCommandExecutor>.Instance);
+            var clock = new FakeTimeProvider();
+            Task? owner = null;
             try
             {
-                var shortBudget = new ValidationServiceOptions { RestoreTimeout = TimeSpan.FromMilliseconds(200) };
-                var thrown = await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
-                    WorkspaceTools.RestoreAndReloadIfRequiredAsync(
-                        executor, shortBudget, manager, restoreRequired, autoRestore: true, NullLogger.Instance, CancellationToken.None));
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunRestoreWireBudgetAsync(
+                    copiedSolutionPath, status, manager, executor, runner,
+                    async (task, timeout) =>
+                    {
+                        var wait = task.WaitAsync(timeout, clock);
+                        await runner.BuildEntered.Task.WaitAsync(guard.Token);
+                        Assert.IsFalse(wait.IsCompleted);
+                        clock.Advance(timeout);
+                        await wait;
+                    }, task => owner = task));
 
-                var json = ToolErrorHandler.ClassifyAndFormat(thrown, "workspace_load");
-                using var doc = JsonDocument.Parse(json);
-                var root = doc.RootElement;
-                Assert.AreEqual("Timeout", root.GetProperty("category").GetString());
-                var message = root.GetProperty("message").GetString()!;
-                StringAssert.Contains(message, "timed out");
-                Assert.IsFalse(json.Contains(copiedRoot, StringComparison.OrdinalIgnoreCase), $"Envelope leaked the project path: {json}");
-                Assert.IsFalse(json.Contains(copiedRoot.Replace("\\", "\\\\", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase), $"Envelope leaked the project path: {json}");
+                Assert.IsTrue(owner!.IsCompleted, "The wire fixture still owns an active build at cleanup.");
+                Assert.IsTrue(Directory.Exists(copiedRoot));
             }
             finally
             {
-                runner.ReleaseBuild.SetResult();
-                await holder;
+                runner.ReleaseBuild.TrySetResult();
+                if (owner is not null)
+                {
+                    try { await owner; }
+                    catch (OperationCanceledException) when (owner.IsCanceled) { }
+                }
             }
         }
         finally
         {
             DeleteDirectoryIfExists(copiedRoot);
         }
+    }
+
+    private static async Task RunRestoreWireBudgetAsync(
+        string copiedSolutionPath,
+        WorkspaceStatusDto status,
+        WorkspaceManager manager,
+        GatedCommandExecutor executor,
+        HoldingRunner runner,
+        Func<Task, TimeSpan, Task> waitForBuild,
+        Action<Task>? observeHolder = null)
+    {
+        using var owner = new CancellationTokenSource();
+        Task? holder = null;
+        Exception? primaryFailure = null;
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                try
+                {
+                    holder = executor.ExecuteAsync(
+                        status.WorkspaceId, copiedSolutionPath, ["build"], TimeSpan.FromMinutes(1), owner.Token);
+                    observeHolder?.Invoke(holder);
+                    await waitForBuild(runner.BuildStarted.Task, TimeSpan.FromSeconds(10));
+                    var shortBudget = new ValidationServiceOptions { RestoreTimeout = TimeSpan.FromMilliseconds(200) };
+                    var thrown = await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
+                        WorkspaceTools.RestoreAndReloadIfRequiredAsync(
+                            executor, shortBudget, manager, status with { RestoreRequired = true },
+                            autoRestore: true, NullLogger.Instance, owner.Token));
+
+                    var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
+                    var json = ToolErrorHandler.ClassifyAndFormat(thrown, "workspace_load");
+                    using var doc = JsonDocument.Parse(json);
+                    var root = doc.RootElement;
+                    Assert.AreEqual("Timeout", root.GetProperty("category").GetString());
+                    var message = root.GetProperty("message").GetString()!;
+                    StringAssert.Contains(message, "timed out");
+                    Assert.IsFalse(json.Contains(copiedRoot, StringComparison.OrdinalIgnoreCase), $"Envelope leaked the project path: {json}");
+                    Assert.IsFalse(json.Contains(copiedRoot.Replace("\\", "\\\\", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase), $"Envelope leaked the project path: {json}");
+
+                    runner.ReleaseBuild.SetResult();
+                    await holder;
+                }
+                catch (Exception failure)
+                {
+                    primaryFailure = failure;
+                    throw;
+                }
+            },
+            async () => await owner.CancelAsync(),
+            CleanupFailureCollector.FromAction(() => runner.ReleaseBuild.TrySetResult()),
+            async () =>
+            {
+                if (holder is null) return;
+                try { await holder; }
+                catch (OperationCanceledException) when (holder.IsCanceled && owner.IsCancellationRequested) { }
+                catch (Exception failure) when (ReferenceEquals(failure, primaryFailure)) { }
+            });
     }
 
     private static WorkspaceManager CreateIsolatedManager() =>
@@ -151,9 +233,11 @@ public sealed class WorkspaceLoadRestoreFailureWireTests : SharedWorkspaceTestBa
     }
 
     /// <summary>A "build" command blocks until released, holding the workspace command gate.</summary>
-    private sealed class HoldingRunner : IDotnetCommandRunner
+    private sealed class HoldingRunner(bool signalBuildStarted = true) : IDotnetCommandRunner
     {
         public TaskCompletionSource BuildStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource BuildEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource ReleaseBuild { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -166,7 +250,8 @@ public sealed class WorkspaceLoadRestoreFailureWireTests : SharedWorkspaceTestBa
         {
             if (arguments[0] == "build")
             {
-                BuildStarted.TrySetResult();
+                BuildEntered.TrySetResult();
+                if (signalBuildStarted) BuildStarted.TrySetResult();
                 await ReleaseBuild.Task.WaitAsync(ct);
             }
 

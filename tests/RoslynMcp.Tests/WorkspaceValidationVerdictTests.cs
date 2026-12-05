@@ -171,54 +171,9 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
     public async Task ValidationTool_TestRunOutlastsRequestDeadline_AndReleasesSourceReaders(bool gitScope, string mutation)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-        await GitFixtureRunner.InitializeRepositoryAsync(workspace.RootPath);
-        await GitFixtureRunner.StageAndCommitAllAsync(workspace.RootPath);
-        var path = workspace.GetPath("SampleLib", "AnimalService.cs");
-        await File.AppendAllTextAsync(path, "\n// request budget probe\n");
-        await workspace.LoadAsync();
-        var clock = new FakeTimeProvider();
-        using var gate = new WorkspaceExecutionGate(
-            new ExecutionGateOptions { RequestTimeout = TimeSpan.FromSeconds(5) }, WorkspaceManager, clock);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runner = new DelegateRunner(async ct =>
-        {
-            entered.TrySetResult();
-            await release.Task.WaitAsync(ct);
-            return PassingTests();
-        });
-        var service = CreateService(Compile(), runner);
-        var task = gitScope
-            ? ValidationBundleTools.ValidateRecentGitChanges(gate, service, workspace.WorkspaceId, runTests: true)
-            : ValidationBundleTools.ValidateWorkspace(gate, service, workspace.WorkspaceId, [path], runTests: true);
-        Task<bool>? writeTask = null;
-        try
-        {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            clock.Advance(TimeSpan.FromSeconds(6));
-            writeTask = gate.RunWriteAsync(workspace.WorkspaceId, _ =>
-            {
-                if (mutation == "closed")
-                    WorkspaceManager.Close(workspace.WorkspaceId);
-                else if (mutation == "changed")
-                {
-                    var solution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
-                    var document = solution.GetDocument(solution.GetDocumentIdsWithFilePath(path).Single());
-                    Assert.IsNotNull(document);
-                    Assert.IsTrue(WorkspaceManager.TryApplyChanges(workspace.WorkspaceId,
-                        solution.WithDocumentText(document.Id, SourceText.From("namespace SampleLib; public class AnimalService {}"))));
-                }
-                return Task.FromResult(true);
-            }, CancellationToken.None, applyStalenessPolicy: false);
-            Assert.IsTrue(await writeTask.WaitAsync(TimeSpan.FromSeconds(2)));
-        }
-        finally
-        {
-            release.TrySetResult();
-            if (writeTask is not null)
-                await writeTask;
-        }
-        var json = await task;
+        var path = await PrepareBudgetWorkspaceAsync(workspace);
+        var json = await RunValidationBudgetScenarioAsync(
+            workspace, path, gitScope, mutation, (task, timeout) => task.WaitAsync(timeout));
         using var result = JsonDocument.Parse(json);
         Assert.AreEqual(mutation == "unchanged" ? "clean" : "workspace-changed",
             result.RootElement.GetProperty("overallStatus").GetString());
@@ -226,6 +181,163 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(path, result.RootElement.GetProperty("changedFilePaths")[0].GetString());
         if (mutation != "unchanged")
             StringAssert.Contains(json, "workspaceChangedDuringRun");
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ValidationAsyncWaitTimeout_SettlesToolAndStartedWriter(bool expiresAtEntry)
+    {
+        var workspace = CreateIsolatedWorkspaceCopy();
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var clock = new FakeTimeProvider();
+        var validationReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseValidation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owners = new List<Task>();
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                var path = await PrepareBudgetWorkspaceAsync(workspace);
+                var waits = 0;
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunValidationBudgetScenarioAsync(
+                    workspace, path, gitScope: false, mutation: "unchanged",
+                    async (task, duration) =>
+                    {
+                        var isEntryWait = waits++ == 0;
+                        if (isEntryWait && !expiresAtEntry)
+                        {
+                            await task.WaitAsync(duration);
+                            return;
+                        }
+
+                        var wait = task.WaitAsync(duration, clock);
+                        await (isEntryWait ? validationReached.Task : writerReached.Task).WaitAsync(guard.Token);
+                        Assert.IsFalse(wait.IsCompleted);
+                        clock.Advance(duration);
+                        try { await wait; }
+                        finally { releaseWriter.TrySetResult(); }
+                    },
+                    owners.Add,
+                    async ct =>
+                    {
+                        validationReached.SetResult();
+                        await releaseValidation.Task.WaitAsync(ct);
+                    },
+                    async ct =>
+                    {
+                        writerReached.SetResult();
+                        await releaseWriter.Task.WaitAsync(ct);
+                    },
+                    signalEntry: !expiresAtEntry));
+
+                Assert.HasCount(expiresAtEntry ? 1 : 2, owners);
+                Assert.IsTrue(owners.All(task => task.IsCompleted), "A workspace operation survived the validation watchdog.");
+            },
+            CleanupFailureCollector.FromAction(() => releaseWriter.TrySetResult()),
+            CleanupFailureCollector.FromAction(() => releaseValidation.TrySetResult()),
+            () => CleanupFailureCollector.RunAsync(
+                "Failed to join the validation watchdog probes.",
+                owners.Select<Task, Func<ValueTask>>(task => async () =>
+                {
+                    try { await task; }
+                    catch (OperationCanceledException) when (task.IsCanceled) { }
+                }).ToArray()),
+            workspace.DisposeAsync);
+    }
+
+    private static async Task<string> PrepareBudgetWorkspaceAsync(IsolatedWorkspaceScope workspace)
+    {
+        await GitFixtureRunner.InitializeRepositoryAsync(workspace.RootPath);
+        await GitFixtureRunner.StageAndCommitAllAsync(workspace.RootPath);
+        var path = workspace.GetPath("SampleLib", "AnimalService.cs");
+        await File.AppendAllTextAsync(path, "\n// request budget probe\n");
+        await workspace.LoadAsync();
+        return path;
+    }
+
+    private async Task<string> RunValidationBudgetScenarioAsync(
+        IsolatedWorkspaceScope workspace,
+        string path,
+        bool gitScope,
+        string mutation,
+        Func<Task, TimeSpan, Task> wait,
+        Action<Task>? onStart = null,
+        Func<CancellationToken, Task>? holdValidation = null,
+        Func<CancellationToken, Task>? holdWriter = null,
+        bool signalEntry = true)
+    {
+        var clock = new FakeTimeProvider();
+        var gate = new WorkspaceExecutionGate(
+            new ExecutionGateOptions { RequestTimeout = TimeSpan.FromSeconds(5) }, WorkspaceManager, clock);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new DelegateRunner(async ct =>
+        {
+            if (signalEntry) entered.TrySetResult();
+            if (holdValidation is not null) await holdValidation(ct);
+            await release.Task.WaitAsync(ct);
+            return PassingTests();
+        });
+        using var owner = new CancellationTokenSource();
+        Task<string>? validation = null;
+        Task<bool>? writeTask = null;
+        string? json = null;
+        Exception? primaryFailure = null;
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                try
+                {
+                    var service = CreateService(Compile(), runner);
+                    validation = gitScope
+                        ? ValidationBundleTools.ValidateRecentGitChanges(gate, service, workspace.WorkspaceId, runTests: true, ct: owner.Token)
+                        : ValidationBundleTools.ValidateWorkspace(gate, service, workspace.WorkspaceId, [path], runTests: true, ct: owner.Token);
+                    onStart?.Invoke(validation);
+                    await wait(entered.Task, TimeSpan.FromSeconds(10));
+                    clock.Advance(TimeSpan.FromSeconds(6));
+                    writeTask = gate.RunWriteAsync(workspace.WorkspaceId, async ct =>
+                    {
+                        if (holdWriter is not null) await holdWriter(ct);
+                        if (mutation == "closed")
+                            WorkspaceManager.Close(workspace.WorkspaceId);
+                        else if (mutation == "changed")
+                        {
+                            var solution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+                            var document = solution.GetDocument(solution.GetDocumentIdsWithFilePath(path).Single());
+                            Assert.IsNotNull(document);
+                            Assert.IsTrue(WorkspaceManager.TryApplyChanges(workspace.WorkspaceId,
+                                solution.WithDocumentText(document.Id, SourceText.From("namespace SampleLib; public class AnimalService {}"))));
+                        }
+                        return true;
+                    }, owner.Token, applyStalenessPolicy: false);
+                    onStart?.Invoke(writeTask);
+                    await wait(writeTask, TimeSpan.FromSeconds(2));
+                    Assert.IsTrue(await writeTask);
+                    release.SetResult();
+                    json = await validation;
+                }
+                catch (Exception failure)
+                {
+                    primaryFailure = failure;
+                    throw;
+                }
+            },
+            async () => await owner.CancelAsync(),
+            CleanupFailureCollector.FromAction(() => release.TrySetResult()),
+            () => JoinAsync(validation),
+            () => JoinAsync(writeTask),
+            gate.DisposeAsync);
+        return json!;
+
+        async ValueTask JoinAsync(Task? task)
+        {
+            if (task is null) return;
+            try { await task; }
+            catch (OperationCanceledException) when (task.IsCanceled && owner.IsCancellationRequested) { }
+            catch (Exception failure) when (ReferenceEquals(failure, primaryFailure)) { }
+        }
     }
 
     [TestMethod]
