@@ -1,6 +1,6 @@
 # workspace-fork-paired-task-test-cleanup-ownership — Independently settle fork and writer test tasks
 
-**row:** `workspace-fork-paired-task-test-cleanup-ownership` · **pri:** `Medium` · **size:** `S` · **verified:** `3aaa8544c525c4aa67f29f0cf0b0997294dc432b` · **deps:** `workspace-execution-gate-test-timeout-ownership`
+**row:** `workspace-fork-paired-task-test-cleanup-ownership` · **pri:** `Medium` · **size:** `S` · **verified:** `3aaa8544c525c4aa67f29f0cf0b0997294dc432b`
 
 ## Anchors
 
