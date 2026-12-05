@@ -183,10 +183,11 @@ NuGet; retry the first plugin launch after indexing completes.
 - **The global-tool uninstall reports that files are in use.** Close the owning
   session, or rerun with the exact owned PID and start-time identity shown above.
   Do not use name-wide `taskkill` or `killall`; unrelated MCP sessions may be active.
-- **The server rejects a preview token.** Run the corresponding preview again
-  in the same server session and workspace, then pass the new token to the
-  preview-backed apply tool. The plugin's post-apply hook reminds you to
-  verify after the apply sequence. See [`hooks/hooks.json`](../hooks/hooks.json).
+- **The server rejects a preview token.** Preview-token enforcement is
+  server-side for preview-backed apply tools. Run the corresponding preview
+  again in the same server session and workspace, then pass the new token to
+  the apply tool. The plugin's advisory post-apply hook reminds you to verify
+  after the apply sequence. See [`hooks/hooks.json`](../hooks/hooks.json).
 
 ## Related docs
 
