@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using RoslynMcp.Host.Stdio.Catalog;
 
 namespace RoslynMcp.Tests;
 
@@ -51,8 +52,36 @@ public sealed class HookConfigurationTests
         var applyMatcher = GetMatcher(FindEntryByMatcher(postToolUseHooks, "rename_apply"));
 
         AssertMatcherCoversRoslynPrefixes(serverInfoMatcher, "server_info");
-        AssertMatcherCoversRoslynPrefixes(applyMatcher, "rename_apply");
-        AssertMatcherCoversRoslynPrefixes(applyMatcher, "apply_composite");
+        var catalogNames = ServerSurfaceCatalog.Tools
+            .Select(entry => entry.Name)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        var expected = catalogNames
+            .Where(name => name.EndsWith("_apply", StringComparison.Ordinal) || name == "apply_composite")
+            .ToArray();
+        var mismatches = new List<string>();
+        foreach (var prefix in new[] { BareRoslynPrefix, PluginRoslynPrefix })
+        {
+            var actual = catalogNames.Where(name => Regex.IsMatch(prefix + name, applyMatcher)).ToArray();
+            var missing = expected.Except(actual, StringComparer.Ordinal).ToArray();
+            var unexpected = actual.Except(expected, StringComparer.Ordinal).ToArray();
+            if (missing.Length > 0 || unexpected.Length > 0)
+            {
+                mismatches.Add($"{prefix}: missing ({missing.Length}) [{string.Join(", ", missing)}]; " +
+                    $"unexpected ({unexpected.Length}) [{string.Join(", ", unexpected)}]");
+            }
+        }
+
+        Assert.IsEmpty(mismatches, string.Join(Environment.NewLine, mismatches));
+        Assert.IsFalse(Regex.IsMatch("mcp__other__rename_apply", applyMatcher));
+
+        foreach (var prefix in new[] { BareRoslynPrefix, PluginRoslynPrefix })
+        {
+            foreach (var nearMiss in new[] { $"{prefix}rename_apply_preview", $"{prefix}unknown_apply", $"extra_{prefix}rename_apply" })
+            {
+                Assert.IsFalse(Regex.IsMatch(nearMiss, applyMatcher), $"Apply matcher must reject '{nearMiss}'.");
+            }
+        }
     }
 
     [TestMethod]

@@ -222,7 +222,7 @@ Plugin components:
 | `.claude-plugin/` | Plugin manifest (`plugin.json`) and marketplace descriptor (`marketplace.json`) |
 | `skills/` | 32 SKILL.md files. Analysis/review: analyze, review, complexity, security, test-coverage, dead-code, explain-error, architecture-review, impact-assessment, trace-flow, di-audit, inheritance-explorer, exception-audit. Refactor: refactor, refactor-loop, extract-method, code-actions, migrate-package, modernize. Search: semantic-find. Tests: test-triage, generate-tests. Session / workspace: session-undo, snippet-eval, project-inspection, workspace-health, format-sweep. Documentation: document. Release: update, version-bump, nuget-preflight, mcp-server-surface-test. |
 | `agents/` | `audit-phase-runner`, the subagent that the `mcp-server-surface-test` skill delegates context-heavy audit phases to. |
-| `hooks/` | `hooks.json` with two PostToolUse hooks: a non-blocking command hook that reminds the agent to run a compile check after structural `*_apply` calls, and a prompt hook (`continueOnBlock`) for the server-update notice after `server_info`. Neither ends the agent turn. Preview-before-apply is enforced server-side by required preview tokens, not by a hook. |
+| `hooks/` | `hooks.json` ships two PostToolUse hooks under both standalone and plugin prefixes. The non-blocking command hook matches every catalog tool whose name ends in `_apply`, plus `apply_composite`, and reminds the agent to verify once at the end of the apply sequence. The `server_info` prompt hook uses `continueOnBlock` to surface the update notice. The server validates tokens for tools that redeem a preview. |
 
 The skill families above are the full skill list (one `SKILL.md` per skill under `skills/`).
 

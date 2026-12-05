@@ -245,12 +245,12 @@ hooks:
       Runs eng/verify-skills-are-generic.ps1 on any edit under skills/ and
       exits with the verifier's code, so a non-generic shipped-skill edit
       fails in the same turn. Silent on every other path.
-  - tool: mcp__(?:plugin_roslyn-mcp_)?roslyn__(rename_apply|extract_interface_apply|extract_type_apply|move_type_to_file_apply|bulk_replace_type_apply|remove_dead_code_apply|apply_composite|move_file_apply|create_file_apply)
-    script: hooks/hooks.json                       # PostToolUse, type "prompt"
+  - tool: exact catalog names ending in _apply, plus apply_composite
+    script: hooks/hooks.json                       # PostToolUse, type "command"
     effect: |
-      ADVISORY ONLY — never blocks. Nudges the agent to run compile_check /
-      build_workspace once a run of back-to-back applies ends. Plans must not
-      treat it as a gate.
+      Exits 0 and returns hookSpecificOutput.additionalContext after a match.
+      Reminds the agent to run compile_check or another verification tool once
+      at the end of the apply sequence.
   - tool: mcp__(?:plugin_roslyn-mcp_)?roslyn__server_info
     script: hooks/hooks.json                       # PostToolUse, type "prompt"
     effect: |
@@ -258,10 +258,11 @@ hooks:
       nudge. Noise in a sweep session; never a gate.
 ```
 
-Both `hooks/hooks.json` matchers accept exactly the bare `mcp__roslyn__*` and
-marketplace-plugin `mcp__plugin_roslyn-mcp_roslyn__*` prefixes. They remain
-advisory-only prompts under either registration shape and must not widen to unrelated
-MCP servers. `hooks/hooks.json` is a hard-blocked release-managed path, so an
+Both `hooks/hooks.json` matchers accept the bare `mcp__roslyn__` and
+marketplace-plugin `mcp__plugin_roslyn-mcp_roslyn__` prefixes for their listed
+Roslyn tools. The apply reminder is a non-blocking command. The `server_info`
+prompt sets `continueOnBlock: true` so its update notice leaves the turn running.
+`hooks/hooks.json` is a hard-blocked release-managed path, so an
 initiative that intentionally edits it must first create the fresh
 `.release-managed-edit-allowed` sentinel in the checkout being edited and remove it before commit.
 
