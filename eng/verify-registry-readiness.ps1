@@ -152,7 +152,7 @@ if ($serverJson) {
             $nameOwner = $Matches[1]
             # Only the OWNER segment must match repository.url's owner; the repo segment of the name
             # is intentionally allowed to differ. GitHub auth grants the whole io.github.<owner>/*
-            # namespace, so io.github.darylmcd/roslyn-mcp against repo Roslyn-Backed-MCP is valid,
+            # namespace, so io.github.sight-picture/roslyn-mcp against repo Roslyn-Backed-MCP is valid,
             # not suspect. Only a wrong OWNER is suspicious.
             # Canonical-URL-only assumption: mcp-publisher registry mandates https://github.com/ URLs;
             # http://, www., and git@github.com: forms are intentionally rejected.

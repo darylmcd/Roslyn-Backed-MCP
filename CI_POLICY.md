@@ -39,7 +39,7 @@ Rules:
 - Never use workflow-level `paths`/`paths-ignore` to skip validation: the required `validate` check would never report. Skips happen inside the workflow with `validate-gate` still reporting.
 - On the evidence route `validate-gate` passes only when `evidence-lint` succeeded and the build/test matrix, SDK-floor probe, and quality job were skipped, never failed or cancelled.
 - Keep the pull-request `validate-gate` check named `validate`. Merge-queue groups (`merge_group`) also report `validate`. Dispatch/schedule runs emit `validate-informational` so an informational one-leg run cannot satisfy the pull-request ruleset context.
-- The default-branch ruleset (`Default Branch Ruleset`, id 14515474) has no merge-queue rule (verified 2026-11-17 via `gh api repos/darylmcd/Roslyn-Backed-MCP/rulesets/14515474`), so the `merge_group` trigger is dormant until one is added. The changed-file format gate diffs against `github.event.merge_group.base_sha`.
+- The default-branch ruleset (`Default Branch Ruleset`, id 14515474) has no merge-queue rule (verified 2026-11-17 via `gh api repos/sight-picture/Roslyn-Backed-MCP/rulesets/14515474`), so the `merge_group` trigger is dormant until one is added. The changed-file format gate diffs against `github.event.merge_group.base_sha`.
 
 The routing decision (leg construction, docs-only classification, fail-closed count-mismatch/cap guard) is a pure function in `eng/resolve-ci-topology.ps1`, table-tested by `CiTopologyDecisionContractTests`. The `route` job only performs the `gh api` file listing and passes it in; it never reimplements the decision inline.
 
@@ -221,7 +221,7 @@ Basis: every `just ci` step runs inside `validate`, or cannot change outcome on 
 
 ## Repository Settings
 
-- CodeQL uses GitHub default setup for C#, GitHub Actions and Python (verified 2026-11-17 via `gh api repos/darylmcd/Roslyn-Backed-MCP/code-scanning/default-setup`). Do not add a duplicate advanced workflow while default setup is active.
+- CodeQL uses GitHub default setup for C#, GitHub Actions and Python (verified 2026-11-17 via `gh api repos/sight-picture/Roslyn-Backed-MCP/code-scanning/default-setup`). Do not add a duplicate advanced workflow while default setup is active.
 
 ## Ownership
 

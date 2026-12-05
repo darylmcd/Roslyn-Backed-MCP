@@ -46,7 +46,7 @@ This skill edits repository files, shells out to `pwsh` / `gh` / `git`, and uses
 | `--skip-verify` | Skip the "already shipped?" cross-check against CHANGELOG + recent plans. Faster but riskier. |
 | `--no-commit` | Write the updated `ai_docs/backlog.md` but do not create a branch or commit. |
 | `--sibling-parent <path>` | Override the sibling-repo scan root (forwarded to the PS1). |
-| `--publish` | After the batch is finalized, file each accepted row as a public GitHub Issue at `darylmcd/Roslyn-Backed-MCP` via `gh issue create`. Uses the shared renderer `skills/mcp-server-surface-test/lib/render-finding.ps1` so the public Issue body is byte-identical to what `/mcp-server-surface-test --auto-file` emits. Refuses to file rows whose `severity == P0` or `area == security` — those print to stdout with the security-advisory escalation banner instead. Requires `gh` on `PATH` and `gh auth status` reporting authenticated; falls back to stdout-print with a warning otherwise. |
+| `--publish` | After the batch is finalized, file each accepted row as a public GitHub Issue at `sight-picture/Roslyn-Backed-MCP` via `gh issue create`. Uses the shared renderer `skills/mcp-server-surface-test/lib/render-finding.ps1` so the public Issue body is byte-identical to what `/mcp-server-surface-test --auto-file` emits. Refuses to file rows whose `severity == P0` or `area == security` — those print to stdout with the security-advisory escalation banner instead. Requires `gh` on `PATH` and `gh auth status` reporting authenticated; falls back to stdout-print with a warning otherwise. |
 
 Default (no flags): stage if `review-inbox/` is empty, verify against CHANGELOG, commit to a fresh branch off `main`.
 
@@ -261,7 +261,7 @@ Before a transactional mutation, verify the Refs table in `ai_docs/backlog.md` i
 
 Skip this phase if `--publish` is not set.
 
-For every row successfully materialized through `backlog.mjs` in this batch (Phase 4's deduped + split set, after Phase 6 completes), file a public GitHub Issue against `darylmcd/Roslyn-Backed-MCP` using the shared renderer. This validates the schema + issue template by exercising it on every accepted finding — the user's load-bearing reason for hooking publish into intake rather than a separate skill.
+For every row successfully materialized through `backlog.mjs` in this batch (Phase 4's deduped + split set, after Phase 6 completes), file a public GitHub Issue against `sight-picture/Roslyn-Backed-MCP` using the shared renderer. This validates the schema + issue template by exercising it on every accepted finding — the user's load-bearing reason for hooking publish into intake rather than a separate skill.
 
 1. **Preconditions.** `gh` is on `PATH` AND `gh auth status` reports authenticated. If either fails, emit one warning line per row (`gh unavailable — printed body to stdout instead`) and fall back to print-only for the whole phase. Do not raise.
 2. **Dot-source the renderer.**
@@ -274,7 +274,7 @@ For every row successfully materialized through `backlog.mjs` in this batch (Pha
    - Call `Test-FindingShouldRefusePublicFile -Finding $f`. If `$true`, **do not call `gh`**. Print the rendered Issue body to stdout with the SECURITY/P0 escalation banner already prepended by `Render-FindingIssue`. Add `(refused — pre-disclosure safeguard)` to the row's audit-trail entry in the final summary.
    - **Dedup pre-check (load-bearing).** Before filing, query the issue tracker for a prior filing of the same row. The shared renderer's bodies always include a `Closes <row-id> in ai_docs/backlog.md` line, so the row id is the canonical fingerprint:
      ```bash
-     gh issue list --repo darylmcd/Roslyn-Backed-MCP \
+     gh issue list --repo sight-picture/Roslyn-Backed-MCP \
        --state all \
        --search "Closes ${rowId} in ai_docs/backlog.md in:body" \
        --json number,state,title --limit 5
@@ -285,7 +285,7 @@ For every row successfully materialized through `backlog.mjs` in this batch (Pha
      - **No hit**: proceed to `Render-FindingIssue` + `gh issue create`. As a belt-and-braces secondary check, also do a title-keyword search (`<primary tool name> in:title`) and skip with a warning if a strong title near-match is found on an open issue (covers the rare case where a sibling skill auto-filed before backlog-intake ran). The row-id check is the primary gate; this is the fallback for cross-skill collisions.
    - Otherwise call `Render-FindingIssue -Finding $f` to get `{title, labels, body, refusedPublic}`. Write `body` to a tempfile, then:
      ```bash
-     gh issue create --repo darylmcd/Roslyn-Backed-MCP \
+     gh issue create --repo sight-picture/Roslyn-Backed-MCP \
        --title "<title>" \
        --label "area:<area>" --label "severity:<severity>" \
        --body-file <tempfile>

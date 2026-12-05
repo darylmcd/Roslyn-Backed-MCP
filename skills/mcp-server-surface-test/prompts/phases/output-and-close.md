@@ -234,7 +234,7 @@ Body:
 **Auto-file path** (maintainer default — `gh api user --jq .login` == `darylmcd` — or `--auto-file` explicit; in both cases `gh` must be on `PATH` and `gh auth status` must be authenticated): for each non-refused finding, write the body block to a temp file and call:
 
 ```
-gh issue create --repo darylmcd/Roslyn-Backed-MCP \
+gh issue create --repo sight-picture/Roslyn-Backed-MCP \
   --title "<id>" \
   --label "area:<area>" --label "severity:<severity>" \
   --body-file <tempfile>
@@ -248,7 +248,7 @@ The skill **must not** call `gh issue create` for any finding whose `severity ==
 
 ```
 **SECURITY / P0 finding — DO NOT FILE PUBLICLY.**
-Escalate via GitHub security advisories: https://github.com/darylmcd/Roslyn-Backed-MCP/security/advisories/new
+Escalate via GitHub security advisories: https://github.com/sight-picture/Roslyn-Backed-MCP/security/advisories/new
 ```
 
 The refusal is non-negotiable and applies even when the maintainer is detected or `--auto-file` is explicitly passed.

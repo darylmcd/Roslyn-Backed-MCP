@@ -10,9 +10,9 @@ Full history (per-release lineage, long migration prose): `git log -- docs/decis
 
 ## Context
 
-Commit [`e0e21c3f`](https://github.com/darylmcd/Roslyn-Backed-MCP/commit/e0e21c3f0ce77d47b6ec9179f709502083da0e4f) moved the `ModelContextProtocol` pin directly from 1.4.1 to 2.1.0. There is no SDK 2.0.1 or 3.x in this lineage; RoslynMcp's own 2.x/3.x releases are a separate series. The intermediate releases (2.0.0-preview.1/2/3, rc.1, rc.2, 2.0.0; [NuGet index](https://api.nuget.org/v3-flatcontainer/modelcontextprotocol/index.json)) are evaluated though never pinned. Releases from 2.2.0 onward are out of scope.
+Commit [`e0e21c3f`](https://github.com/sight-picture/Roslyn-Backed-MCP/commit/e0e21c3f0ce77d47b6ec9179f709502083da0e4f) moved the `ModelContextProtocol` pin directly from 1.4.1 to 2.1.0. There is no SDK 2.0.1 or 3.x in this lineage; RoslynMcp's own 2.x/3.x releases are a separate series. The intermediate releases (2.0.0-preview.1/2/3, rc.1, rc.2, 2.0.0; [NuGet index](https://api.nuget.org/v3-flatcontainer/modelcontextprotocol/index.json)) are evaluated though never pinned. Releases from 2.2.0 onward are out of scope.
 
-The structured-result regression came from two commits: `e0e21c3f` (SDK 2.1 CLR-return projection) and [`641e8c96`](https://github.com/darylmcd/Roslyn-Backed-MCP/commit/641e8c96e0bb37562733c65e0346c08e6639ecc7) (output schemas registered for methods still returning pre-serialized JSON strings), so the SDK published that JSON as a string in `structuredContent`.
+The structured-result regression came from two commits: `e0e21c3f` (SDK 2.1 CLR-return projection) and [`641e8c96`](https://github.com/sight-picture/Roslyn-Backed-MCP/commit/641e8c96e0bb37562733c65e0346c08e6639ecc7) (output schemas registered for methods still returning pre-serialized JSON strings), so the SDK published that JSON as a string in `structuredContent`.
 
 The 2026-08-13 [conformance report](../../ai_docs/reports/20260813T025903Z_roslyn-backed-mcp_mcp-token-overhead-and-conformance-audit.md) is historical only: its live probe used an installed 2.3.8 binary on protocol 2025-06-18 with no retained client capabilities. Current claims need fresh raw-wire evidence against the built checkout in each supported era.
 

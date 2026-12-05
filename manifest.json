@@ -6,7 +6,7 @@
   "description": "A production-usable MCP server providing semantic C# analysis powered by Roslyn. Enables AI coding agents to navigate, analyze, and refactor real C# solutions without requiring Visual Studio.",
   "author": {
     "name": "darylmcd",
-    "url": "https://github.com/darylmcd/Roslyn-Backed-MCP"
+    "url": "https://github.com/sight-picture/Roslyn-Backed-MCP"
   },
   "server": {
     "type": "binary",
