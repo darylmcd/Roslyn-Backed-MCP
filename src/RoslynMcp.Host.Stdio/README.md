@@ -1,4 +1,4 @@
-<!-- mcp-name: io.github.darylmcd/roslyn-mcp -->
+<!-- mcp-name: io.github.sight-picture/roslyn-mcp -->
 
 # Darylmcd.RoslynMcp
 
@@ -6,7 +6,7 @@ A production-usable **Model Context Protocol (MCP) server** providing semantic C
 
 This package installs `roslynmcp`, a global .NET tool that runs the MCP server over stdio.
 
-> Source code, contributing guide, deep-dive design notes, and the full audit-driven backlog live on GitHub: **<https://github.com/darylmcd/Roslyn-Backed-MCP>**
+> Source code, contributing guide, deep-dive design notes, and the full audit-driven backlog live on GitHub: **<https://github.com/sight-picture/Roslyn-Backed-MCP>**
 
 ## Install
 
@@ -65,13 +65,13 @@ Add to your Claude Code MCP settings:
 Claude Code also supports installing this server as a **plugin** with curated skills and safety hooks. The plugin launches the release-matched `Darylmcd.RoslynMcp` package through `dnx` (no global `roslynmcp` shim needed; .NET 10 SDK 10.0.100+ and NuGet access on first launch):
 
 ```
-/plugin marketplace add darylmcd/Roslyn-Backed-MCP
+/plugin marketplace add sight-picture/Roslyn-Backed-MCP
 /plugin install roslyn-mcp@roslyn-mcp-marketplace
 ```
 
-No further configuration is required; the plugin ships `ROSLYNMCP_SANCTIONED_ROOTS="."` and the server starts with the defaults listed in [Configuration](#configuration). To tune any `ROSLYNMCP_*` value, drop a project-scope `.mcp.json` at your repo root with literal `env` values — see [`docs/mcp-json-examples/`](https://github.com/darylmcd/Roslyn-Backed-MCP/tree/main/docs/mcp-json-examples) for copy-ready templates.
+No further configuration is required; the plugin ships `ROSLYNMCP_SANCTIONED_ROOTS="."` and the server starts with the defaults listed in [Configuration](#configuration). To tune any `ROSLYNMCP_*` value, drop a project-scope `.mcp.json` at your repo root with literal `env` values — see [`docs/mcp-json-examples/`](https://github.com/sight-picture/Roslyn-Backed-MCP/tree/main/docs/mcp-json-examples) for copy-ready templates.
 
-The plugin adds **32 bundled agent skills** — including `/roslyn-mcp:analyze`, `/roslyn-mcp:refactor`, `/roslyn-mcp:review`, `/roslyn-mcp:security`, `/roslyn-mcp:dead-code`, `/roslyn-mcp:test-coverage`, `/roslyn-mcp:migrate-package`, `/roslyn-mcp:explain-error`, `/roslyn-mcp:complexity`, `/roslyn-mcp:document`, `/roslyn-mcp:impact-assessment`, `/roslyn-mcp:refactor-loop`, `/roslyn-mcp:modernize`, `/roslyn-mcp:trace-flow`, `/roslyn-mcp:inheritance-explorer`, and more — plus advisory post-apply hooks that remind the agent to run a compile check after `*_apply` calls (preview-token enforcement itself is server-side). See the [plugin setup guide](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/docs/setup.md#claude-code-plugin) for the full skill catalogue.
+The plugin adds **32 bundled agent skills** — including `/roslyn-mcp:analyze`, `/roslyn-mcp:refactor`, `/roslyn-mcp:review`, `/roslyn-mcp:security`, `/roslyn-mcp:dead-code`, `/roslyn-mcp:test-coverage`, `/roslyn-mcp:migrate-package`, `/roslyn-mcp:explain-error`, `/roslyn-mcp:complexity`, `/roslyn-mcp:document`, `/roslyn-mcp:impact-assessment`, `/roslyn-mcp:refactor-loop`, `/roslyn-mcp:modernize`, `/roslyn-mcp:trace-flow`, `/roslyn-mcp:inheritance-explorer`, and more — plus advisory post-apply hooks that remind the agent to run a compile check after `*_apply` calls (preview-token enforcement itself is server-side). See the [plugin setup guide](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/docs/setup.md#claude-code-plugin) for the full skill catalogue.
 
 ### VS Code (and other stdio MCP clients)
 
@@ -108,7 +108,7 @@ Every reader and writer response carries `_meta.elapsedMs`, `_meta.queuedMs`, an
 
 ## Configuration
 
-Apart from `ROSLYNMCP_SANCTIONED_ROOTS` (empty default = deny all path access; see above), all variables below are **optional**: the server starts with the defaults listed when no value is set. Override by adding an `env` block to a project-scope `.mcp.json` at your repo root (see [`docs/mcp-json-examples/with-overrides.mcp.json`](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/docs/mcp-json-examples/with-overrides.mcp.json) for a copy-ready template) or to your MCP client's server config.
+Apart from `ROSLYNMCP_SANCTIONED_ROOTS` (empty default = deny all path access; see above), all variables below are **optional**: the server starts with the defaults listed when no value is set. Override by adding an `env` block to a project-scope `.mcp.json` at your repo root (see [`docs/mcp-json-examples/with-overrides.mcp.json`](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/docs/mcp-json-examples/with-overrides.mcp.json) for a copy-ready template) or to your MCP client's server config.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -156,7 +156,7 @@ Example MCP client config with overrides:
 - **Run in a sandbox for untrusted code.** If you need to analyze untrusted repositories, run the server inside a container, VM, or other isolation boundary.
 - Path validation is enforced solely against the operator-configured `ROSLYNMCP_SANCTIONED_ROOTS` boundary (client-advertised MCP Roots are ignored; run one server process per trust context for per-workspace isolation), including symlink/junction resolution — but this is defense-in-depth, not a substitute for trusting the workspace content.
 
-See [SECURITY.md](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/SECURITY.md) for the vulnerability disclosure policy.
+See [SECURITY.md](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/SECURITY.md) for the vulnerability disclosure policy.
 
 ## Privacy
 
@@ -180,11 +180,11 @@ Runs on Windows, macOS, and Linux wherever the .NET 10 SDK is available.
 
 ## Links
 
-- **Source code, contributing, design notes:** <https://github.com/darylmcd/Roslyn-Backed-MCP>
-- **Bug reports & feature requests:** <https://github.com/darylmcd/Roslyn-Backed-MCP/issues>
-- **Changelog:** <https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/CHANGELOG.md>
-- **Security disclosure:** <https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/SECURITY.md>
+- **Source code, contributing, design notes:** <https://github.com/sight-picture/Roslyn-Backed-MCP>
+- **Bug reports & feature requests:** <https://github.com/sight-picture/Roslyn-Backed-MCP/issues>
+- **Changelog:** <https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/CHANGELOG.md>
+- **Security disclosure:** <https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/SECURITY.md>
 
 ## License
 
-MIT — see [LICENSE](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/LICENSE).
+MIT — see [LICENSE](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/LICENSE).

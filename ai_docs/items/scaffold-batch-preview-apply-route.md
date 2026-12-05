@@ -22,7 +22,7 @@
 
 - Parent `preview-token-store-mismatch-false-stale`: BatchTestScaffolder stores in `IPreviewStore` while `apply_composite` looks in `ICompositePreviewStore`.
 
-- The previous `apply_composite_preview` spelling belongs to the [pre-v5 binding](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/8073746cd9ca2e92d95d62bc848371da1a217094/src/RoslynMcp.Host.Stdio/Tools/OrchestrationTools.cs). ADR 0011 documents its replacement.
+- The previous `apply_composite_preview` spelling belongs to the [pre-v5 binding](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/8073746cd9ca2e92d95d62bc848371da1a217094/src/RoslynMcp.Host.Stdio/Tools/OrchestrationTools.cs). ADR 0011 documents its replacement.
 
 ## Context
 

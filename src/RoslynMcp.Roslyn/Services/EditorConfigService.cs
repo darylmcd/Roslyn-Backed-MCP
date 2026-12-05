@@ -3,6 +3,7 @@ using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Logging;
 
 namespace RoslynMcp.Roslyn.Services;
@@ -80,28 +81,21 @@ public sealed class EditorConfigService : IEditorConfigService
         // stale until the next workspace_reload.
         if (editorconfigPath is not null && File.Exists(editorconfigPath))
         {
-            var existingKeys = new HashSet<string>(options.Select(o => o.Key), StringComparer.OrdinalIgnoreCase);
+            var positions = options.Select((option, index) => (option.Key, Index: index))
+                .ToDictionary(entry => entry.Key, entry => entry.Index, StringComparer.OrdinalIgnoreCase);
             var diskSupplementedCount = 0;
+            var diskOverriddenCount = 0;
             foreach (var (key, value) in ParseEditorconfigCsKeys(editorconfigPath))
             {
-                if (!existingKeys.Contains(key))
+                if (!positions.TryGetValue(key, out var index))
                 {
+                    positions.Add(key, options.Count);
                     options.Add(new EditorConfigEntryDto(key, value, "disk"));
-                    existingKeys.Add(key);
                     diskSupplementedCount++;
                 }
-            }
-
-            // Second pass: override cached values for keys that the disk file has also
-            // enumerated. Roslyn's snapshot may lag behind a recent set_editorconfig_option
-            // write, so the on-disk value wins whenever the file exists.
-            var diskOverriddenCount = 0;
-            foreach (var (key, diskValue) in ParseEditorconfigCsKeys(editorconfigPath))
-            {
-                var idx = options.FindIndex(o => string.Equals(o.Key, key, StringComparison.OrdinalIgnoreCase));
-                if (idx >= 0 && options[idx].Source != "disk")
+                else if (options[index].Source != "disk")
                 {
-                    options[idx] = new EditorConfigEntryDto(key, diskValue, "disk");
+                    options[index] = new EditorConfigEntryDto(key, value, "disk");
                     diskOverriddenCount++;
                 }
             }
@@ -142,9 +136,9 @@ public sealed class EditorConfigService : IEditorConfigService
         var inApplicableSection = false;
         // Finish the disk read before yielding: a lazy File.ReadLines enumerator
         // otherwise holds a Windows handle that blocks atomic undo replacement.
-        foreach (var rawLine in File.ReadAllLines(editorconfigPath))
+        foreach (var rawLine in ReadLogicalLines(File.ReadAllText(editorconfigPath)))
         {
-            var line = rawLine.Trim();
+            var line = rawLine.Content.Trim();
             if (line.Length == 0 || line[0] == '#' || line[0] == ';')
                 continue;
 
@@ -161,7 +155,7 @@ public sealed class EditorConfigService : IEditorConfigService
 
             var key = line[..eqIndex].Trim();
             var value = line[(eqIndex + 1)..].Trim();
-            if (key.Length > 0 && value.Length > 0)
+            if (key.Length > 0)
                 yield return (key, value);
         }
     }
@@ -334,7 +328,6 @@ public sealed class EditorConfigService : IEditorConfigService
             "dotnet_naming_rule.non_field_members_should_be_pascal_case.severity",
 
             // Analyzer severity
-            "dotnet_diagnostic.severity",
             "dotnet_analyzer_diagnostic.severity",
 
             // Nullable
@@ -384,7 +377,7 @@ public sealed class EditorConfigService : IEditorConfigService
             var existingBytes = transaction.OriginalBytes;
             // Parse the same byte snapshot captured for undo. A second disk read could see
             // an external edit between reads, then attribute a mixed operation to Apply.
-            var lines = existingBytes is null ? new List<string>() : ReadConfigLines(existingBytes);
+            var lines = existingBytes is null ? new List<ConfigLine>() : ReadConfigLines(existingBytes);
 
             var snapshot = FileSnapshotCapture.FromBytesOrFallback(
                 editorconfigPath, existingBytes, fallbackText: null);
@@ -402,7 +395,15 @@ public sealed class EditorConfigService : IEditorConfigService
             {
                 foreach (var line in lines)
                 {
-                    writer.WriteLine(line);
+                    writer.Write(line.Content);
+                    if (line.UnicodeLineBreak is { } separator)
+                    {
+                        writer.Write(separator);
+                    }
+                    else
+                    {
+                        writer.WriteLine();
+                    }
                 }
             }
             var writtenBytes = buffer.ToArray();
@@ -451,16 +452,31 @@ public sealed class EditorConfigService : IEditorConfigService
             && !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
     }
 
-    private static List<string> ReadConfigLines(byte[] bytes)
+    private readonly record struct ConfigLine(string Content, char? UnicodeLineBreak);
+
+    private static IEnumerable<ConfigLine> ReadLogicalLines(string contents)
+    {
+        var text = SourceText.From(contents);
+        foreach (var line in text.Lines)
+        {
+            // SourceText includes an empty final line after a trailing separator or in an empty file.
+            if (line.Start == text.Length)
+            {
+                yield break;
+            }
+
+            // Ordinary endings retain the writer's existing platform-newline rendering policy.
+            var separator = line.End < line.EndIncludingLineBreak ? text[line.End] : '\0';
+            var unicodeLineBreak = separator is '\u0085' or '\u2028' or '\u2029' ? separator : (char?)null;
+            yield return new ConfigLine(line.ToString(), unicodeLineBreak);
+        }
+    }
+
+    private static List<ConfigLine> ReadConfigLines(byte[] bytes)
     {
         using var reader = new StreamReader(
             new MemoryStream(bytes), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        var lines = new List<string>();
-        while (reader.ReadLine() is { } line)
-        {
-            lines.Add(line);
-        }
-        return lines;
+        return ReadLogicalLines(reader.ReadToEnd()).ToList();
     }
 
     /// <summary>
@@ -482,7 +498,7 @@ public sealed class EditorConfigService : IEditorConfigService
     /// creating that section if absent.
     /// </remarks>
     private static void UpsertKeyAcrossCSharpSections(
-        List<string> lines, string canonicalSection, string key, string value)
+        List<ConfigLine> lines, string canonicalSection, string key, string value)
     {
         var assignment = $"{key} = {value}";
 
@@ -491,7 +507,7 @@ public sealed class EditorConfigService : IEditorConfigService
         var inApplicableSection = false;
         for (var i = 0; i < lines.Count; i++)
         {
-            var trimmed = lines[i].Trim();
+            var trimmed = lines[i].Content.Trim();
             if (trimmed.Length == 0 || trimmed[0] == '#' || trimmed[0] == ';')
             {
                 continue;
@@ -520,7 +536,7 @@ public sealed class EditorConfigService : IEditorConfigService
 
             if (string.Equals(trimmed[..eqIndex].Trim(), key, StringComparison.OrdinalIgnoreCase))
             {
-                lines[i] = assignment;
+                lines[i] = lines[i] with { Content = assignment };
                 return;
             }
         }
@@ -530,25 +546,25 @@ public sealed class EditorConfigService : IEditorConfigService
         AppendKeyToCanonicalSection(lines, canonicalSection, assignment);
     }
 
-    private static void AppendKeyToCanonicalSection(List<string> lines, string canonicalSection, string assignment)
+    private static void AppendKeyToCanonicalSection(List<ConfigLine> lines, string canonicalSection, string assignment)
     {
-        var sectionIndex = lines.FindIndex(l => l.Trim().Equals(canonicalSection, StringComparison.OrdinalIgnoreCase));
+        var sectionIndex = lines.FindIndex(line => line.Content.Trim().Equals(canonicalSection, StringComparison.OrdinalIgnoreCase));
         if (sectionIndex < 0)
         {
-            if (lines.Count > 0 && lines[^1].Trim().Length > 0)
+            if (lines.Count > 0 && lines[^1].Content.Trim().Length > 0)
             {
-                lines.Add(string.Empty);
+                lines.Add(new ConfigLine(string.Empty, null));
             }
 
-            lines.Add(canonicalSection);
-            lines.Add(assignment);
+            lines.Add(new ConfigLine(canonicalSection, null));
+            lines.Add(new ConfigLine(assignment, null));
             return;
         }
 
         var end = lines.Count;
         for (var i = sectionIndex + 1; i < lines.Count; i++)
         {
-            var line = lines[i].Trim();
+            var line = lines[i].Content.Trim();
             if (line.StartsWith('[') && line.EndsWith(']'))
             {
                 end = i;
@@ -556,6 +572,6 @@ public sealed class EditorConfigService : IEditorConfigService
             }
         }
 
-        lines.Insert(end, assignment);
+        lines.Insert(end, new ConfigLine(assignment, null));
     }
 }

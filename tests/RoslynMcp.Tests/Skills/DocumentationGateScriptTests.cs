@@ -86,7 +86,7 @@ public sealed class DocumentationGateScriptTests
             "angle-placeholder" => "<user>/.nuget/packages/x",
             "userprofile-variable" => "%USERPROFILE%\\actions-runner and $env:USERPROFILE",
             "github-runner-home" => "/home/runner/work/Repo/Repo",
-            "github-owner-url" => "https://github.com/darylmcd/Roslyn-Backed-MCP",
+            "github-owner-url" => "https://github.com/sight-picture/Roslyn-Backed-MCP",
             _ => throw new ArgumentOutOfRangeException(nameof(shape)),
         };
 

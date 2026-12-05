@@ -1,6 +1,6 @@
 # type-consumer-not-found-public-guidance — Preserve safe missing-type correction
 
-**row:** `type-consumer-not-found-public-guidance` · **pri:** `Medium` · **size:** `S`
+**row:** `type-consumer-not-found-public-guidance` · **pri:** `Defer` · **size:** `S` · **deps:** `not-found-metadata-only-message-classification`
 
 ## Anchors
 
@@ -29,3 +29,5 @@
 TypeConsumersService.cs:52 now throws KeyNotFoundException. ToolErrorHandler.cs:118,564 shares caller-influenced classification with stable navigation (SymbolNavigationService.cs:93). Qualify companion not-found-metadata-only-message-classification across stable callers before selecting. If the complete fix changes the stable response, reopen at the next operator-approved major with ADR, migration note and both raw protocol eras.
 
 Operator decision 2026-11-20: corrections are minor. Unparked. Qualify this row against the amended docs/release-policy.md (row release-policy-correction-rule-adr) with before/after wire evidence: same response shape and error categories with an incorrect result made correct ships in 5.x as Fixed; a changed shape, category or published message text re-parks the row as major-only with the evidence quoted.
+
+5.x screen at 44c41b5e: TypeConsumersService.cs:51–55 throws KeyNotFoundException. The experimental tool can author safe correction text, but this row requires the shared typed classifier in not-found-metadata-only-message-classification. Its stable message migration is next-major-only. Qualify actual metadata-only navigation and ordinary misses over both raw protocol eras and retain NotFound and KeyNotFoundException.

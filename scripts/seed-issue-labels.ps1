@@ -4,7 +4,7 @@
     finding renderer.
 
 .DESCRIPTION
-    Idempotently creates `area:*` and `severity:*` labels at `darylmcd/Roslyn-Backed-MCP`
+    Idempotently creates `area:*` and `severity:*` labels at `sight-picture/Roslyn-Backed-MCP`
     via `gh label create --force`. The `--force` flag overwrites color/description on re-run
     so the script is safe to re-invoke. The label sets here MUST stay in lockstep with:
 
@@ -24,7 +24,7 @@
     fragments and are how the renderer detects refusal — but they never reach a public Issue.
 
 .PARAMETER Repo
-    GitHub `owner/repo` slug to seed. Defaults to `darylmcd/Roslyn-Backed-MCP`.
+    GitHub `owner/repo` slug to seed. Defaults to `sight-picture/Roslyn-Backed-MCP`.
 
 .PARAMETER DryRun
     When set, prints the `gh label create` commands without invoking them.
@@ -36,7 +36,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo = 'darylmcd/Roslyn-Backed-MCP',
+    [string]$Repo = 'sight-picture/Roslyn-Backed-MCP',
     [switch]$DryRun
 )
 

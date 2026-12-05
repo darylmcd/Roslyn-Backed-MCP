@@ -68,7 +68,7 @@ Plugin-relevant files in this repo:
 Install via:
 
 ```text
-/plugin marketplace add darylmcd/Roslyn-Backed-MCP
+/plugin marketplace add sight-picture/Roslyn-Backed-MCP
 /plugin install roslyn-mcp@roslyn-mcp-marketplace
 ```
 

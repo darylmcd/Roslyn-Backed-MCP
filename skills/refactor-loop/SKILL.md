@@ -89,7 +89,7 @@ After a successful apply, run the post-edit validation bundle:
 validate_workspace(workspaceId, runTests: true)
 ```
 
-This composes `compile_check` + error-severity diagnostics + `test_related_files` + `test_run` over the changed file set. Inspect the response's `overallStatus` field against the canonical [`overallStatus` verdict table](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/ai_docs/domains/tool-usage-guide.md#overallstatus-verdict-table) and follow its caller action for the returned value.
+This composes `compile_check` + error-severity diagnostics + `test_related_files` + `test_run` over the changed file set. Inspect the response's `overallStatus` field against the canonical [`overallStatus` verdict table](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/ai_docs/domains/tool-usage-guide.md#overallstatus-verdict-table) and follow its caller action for the returned value.
 
 If the user wants discovery without execution, omit `runTests` (default false) — the bundle returns the discovered tests + a `dotnetTestFilter` expression the user can run themselves.
 

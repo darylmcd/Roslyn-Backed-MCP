@@ -233,7 +233,7 @@ jobs:
 
   # Publishes .claude-plugin/server.json to the official MCP Registry
   # (registry.modelcontextprotocol.io) after the NuGet package is live. Uses
-  # GitHub OIDC to prove ownership of the io.github.darylmcd/* namespace — no PAT
+  # GitHub OIDC to prove ownership of the io.github.sight-picture/* namespace — no PAT
   # or secret required. Runs on a real tag/release publish, or on a workflow_dispatch
   # with publish_registry set and dry_run unset (the recovery path when a tag-triggered
   # run could not publish). See https://modelcontextprotocol.io/registry/github-actions

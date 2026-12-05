@@ -1,13 +1,13 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.darylmcd/roslyn-mcp",
+  "name": "io.github.sight-picture/roslyn-mcp",
   "description": "Local-first MCP server for semantic C# analysis & refactoring via Roslyn & MSBuildWorkspace.",
   "repository": {
-    "url": "https://github.com/darylmcd/Roslyn-Backed-MCP",
+    "url": "https://github.com/sight-picture/Roslyn-Backed-MCP",
     "source": "github"
   },
   "version": "5.2.0",
-  "websiteUrl": "https://github.com/darylmcd/Roslyn-Backed-MCP",
+  "websiteUrl": "https://github.com/sight-picture/Roslyn-Backed-MCP",
   "packages": [
     {
       "registryType": "nuget",
@@ -29,7 +29,7 @@
   ],
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
-      "tool": "github.com/darylmcd/Roslyn-Backed-MCP",
+      "tool": "github.com/sight-picture/Roslyn-Backed-MCP",
       "license": "MIT",
       "keywords": ["csharp", "dotnet", "roslyn", "refactoring", "analysis", "mcp"]
     }
