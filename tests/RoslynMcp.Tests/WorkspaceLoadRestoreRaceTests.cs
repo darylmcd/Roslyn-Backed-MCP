@@ -1,10 +1,12 @@
 using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -328,33 +330,104 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
         {
             using var manager = CreateIsolatedManager(restoreRaceWaitMs: 0);
             var status = await manager.LoadAsync(copiedSolutionPath, CancellationToken.None);
-            var restoreRequired = status with { RestoreRequired = true };
             var runner = new GateProbeCommandRunner();
             using var executor = new GatedCommandExecutor(
                 manager, runner, NullLogger<GatedCommandExecutor>.Instance);
 
-            var holder = executor.ExecuteAsync(
-                status.WorkspaceId, copiedSolutionPath, ["build"], TimeSpan.FromMinutes(1), CancellationToken.None);
-            await runner.BuildStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-
-            var restore = WorkspaceTools.RestoreAndReloadIfRequiredAsync(
-                executor, ValidationOptions, manager, restoreRequired, autoRestore: true, NullLogger.Instance, CancellationToken.None);
-
-            await Task.Delay(300);
-            Assert.IsFalse(runner.RestoreStarted, "restore must not start while the workspace command gate is held.");
-            Assert.IsFalse(restore.IsCompleted, "restore must be queued behind the gated build.");
-
-            runner.ReleaseBuild.SetResult();
-            await holder;
-            await restore.WaitAsync(TimeSpan.FromSeconds(60));
-
-            Assert.IsTrue(runner.RestoreStarted, "restore must run once the gate is released.");
-            Assert.IsFalse(runner.RestoreOverlappedBuild, "restore must never overlap the build.");
+            await RunRestoreRaceAsync(
+                copiedSolutionPath, manager, status, runner, executor, (task, timeout) => task.WaitAsync(timeout));
         }
         finally
         {
             DeleteDirectoryIfExists(copiedRoot);
         }
+    }
+
+    [TestMethod]
+    public async Task RestoreWaitTimeout_SettlesBeforeDirectoryCleanup()
+    {
+        var copiedSolutionPath = CreateSampleSolutionCopy();
+        var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
+        try
+        {
+            using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await using var manager = CreateIsolatedManager(restoreRaceWaitMs: 0);
+            var status = await manager.LoadAsync(copiedSolutionPath, guard.Token);
+            var runner = new GateProbeCommandRunner(holdRestore: true);
+            await using var executor = new GatedCommandExecutor(
+                manager, runner, NullLogger<GatedCommandExecutor>.Instance);
+            var clock = new FakeTimeProvider();
+            Task? actualRestore = null;
+            try
+            {
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunRestoreRaceAsync(
+                    copiedSolutionPath, manager, status, runner, executor,
+                    async (task, timeout) =>
+                    {
+                        if (task == runner.BuildStarted.Task)
+                        {
+                            await task.WaitAsync(timeout);
+                            return;
+                        }
+
+                        actualRestore = task;
+                        var wait = task.WaitAsync(timeout, clock);
+                        await runner.RestoreEntered.Task.WaitAsync(guard.Token);
+                        Assert.IsFalse(wait.IsCompleted);
+                        clock.Advance(timeout);
+                        await wait;
+                    }));
+
+                Assert.IsTrue(actualRestore!.IsCompleted, "Restore survived its test watchdog at the fixture cleanup boundary.");
+                Assert.IsTrue(runner.RestoreCancelled.Task.IsCompleted, "The watchdog did not cancel the actual restore runner.");
+                Assert.IsTrue(runner.RestoreExited.Task.IsCompleted, "The tool returned before the held restore runner exited.");
+                Assert.IsTrue(Directory.Exists(copiedRoot), "The copied fixture must outlive the real restore.");
+            }
+            finally
+            {
+                runner.ReleaseBuild.TrySetResult();
+                runner.ReleaseRestore.TrySetResult();
+                if (actualRestore is not null)
+                {
+                    try { await actualRestore; }
+                    catch (OperationCanceledException) when (actualRestore.IsCanceled) { }
+                }
+            }
+        }
+        finally
+        {
+            DeleteDirectoryIfExists(copiedRoot);
+        }
+    }
+
+    private static async Task RunRestoreRaceAsync(
+        string copiedSolutionPath,
+        WorkspaceManager manager,
+        WorkspaceStatusDto status,
+        GateProbeCommandRunner runner,
+        GatedCommandExecutor executor,
+        Func<Task, TimeSpan, Task> wait,
+        Action<Task>? observeHolder = null)
+    {
+        await RunWithOwnedBuildAsync(copiedSolutionPath, status, runner, executor, wait, observeHolder,
+            async (holder, owner, observeRestore) =>
+            {
+                var restore = WorkspaceTools.RestoreAndReloadIfRequiredAsync(
+                    executor, ValidationOptions, manager, status with { RestoreRequired = true },
+                    autoRestore: true, NullLogger.Instance, owner);
+                observeRestore(restore);
+
+                await Task.Delay(300);
+                Assert.IsFalse(runner.RestoreStarted, "restore must not start while the workspace command gate is held.");
+                Assert.IsFalse(restore.IsCompleted, "restore must be queued behind the gated build.");
+
+                runner.ReleaseBuild.SetResult();
+                await holder;
+                await wait(restore, TimeSpan.FromSeconds(60));
+
+                Assert.IsTrue(runner.RestoreStarted, "restore must run once the gate is released.");
+                Assert.IsFalse(runner.RestoreOverlappedBuild, "restore must never overlap the build.");
+            });
     }
 
     [TestMethod]
@@ -366,27 +439,65 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
         {
             using var manager = CreateIsolatedManager(restoreRaceWaitMs: 0);
             var status = await manager.LoadAsync(copiedSolutionPath, CancellationToken.None);
-            var restoreRequired = status with { RestoreRequired = true };
             var runner = new GateProbeCommandRunner();
             using var executor = new GatedCommandExecutor(
                 manager, runner, NullLogger<GatedCommandExecutor>.Instance);
 
-            var holder = executor.ExecuteAsync(
-                status.WorkspaceId, copiedSolutionPath, ["build"], TimeSpan.FromMinutes(1), CancellationToken.None);
-            await runner.BuildStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await RunRestoreBudgetAsync(
+                copiedSolutionPath, status, manager, runner, executor, (task, timeout) => task.WaitAsync(timeout));
+        }
+        finally
+        {
+            DeleteDirectoryIfExists(copiedRoot);
+        }
+    }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task RestoreRaceBuildSetupTimeout_SettlesHolderBeforeDirectoryCleanup(bool expectsRestoreTimeout)
+    {
+        var copiedSolutionPath = CreateSampleSolutionCopy();
+        var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
+        try
+        {
+            using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await using var manager = CreateIsolatedManager(restoreRaceWaitMs: 0);
+            var status = await manager.LoadAsync(copiedSolutionPath, guard.Token);
+            var runner = new GateProbeCommandRunner(signalBuildStarted: false);
+            await using var executor = new GatedCommandExecutor(
+                manager, runner, NullLogger<GatedCommandExecutor>.Instance);
+            var clock = new FakeTimeProvider();
+            Task? owner = null;
             try
             {
-                var shortBudget = new ValidationServiceOptions { RestoreTimeout = TimeSpan.FromMilliseconds(200) };
-                await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
-                    WorkspaceTools.RestoreAndReloadIfRequiredAsync(
-                        executor, shortBudget, manager, restoreRequired, autoRestore: true, NullLogger.Instance, CancellationToken.None));
-                Assert.IsFalse(runner.RestoreStarted, "queue wait must count against the restore budget; restore never starts.");
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => expectsRestoreTimeout
+                    ? RunRestoreBudgetAsync(copiedSolutionPath, status, manager, runner, executor, WaitAsync, Observe)
+                    : RunRestoreRaceAsync(copiedSolutionPath, manager, status, runner, executor, WaitAsync, Observe));
+
+                Assert.IsTrue(owner!.IsCompleted, "The build still owns the fixture after its setup watchdog.");
+                Assert.IsTrue(Directory.Exists(copiedRoot));
+                Assert.IsFalse(runner.RestoreStarted);
             }
             finally
             {
-                runner.ReleaseBuild.SetResult();
-                await holder;
+                runner.ReleaseBuild.TrySetResult();
+                if (owner is not null)
+                {
+                    try { await owner; }
+                    catch (OperationCanceledException) when (owner.IsCanceled) { }
+                }
+            }
+
+            void Observe(Task task) => owner = task;
+
+            async Task WaitAsync(Task signal, TimeSpan timeout)
+            {
+                var wait = signal.WaitAsync(timeout, clock);
+                await runner.BuildEntered.Task.WaitAsync(guard.Token);
+                Assert.IsFalse(wait.IsCompleted);
+                clock.Advance(timeout);
+                await wait;
             }
         }
         finally
@@ -395,11 +506,79 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
         }
     }
 
+    private static async Task RunRestoreBudgetAsync(
+        string copiedSolutionPath,
+        WorkspaceStatusDto status,
+        WorkspaceManager manager,
+        GateProbeCommandRunner runner,
+        GatedCommandExecutor executor,
+        Func<Task, TimeSpan, Task> waitForBuild,
+        Action<Task>? observeHolder = null)
+    {
+        await RunWithOwnedBuildAsync(copiedSolutionPath, status, runner, executor, waitForBuild, observeHolder,
+            async (_, owner, _) =>
+            {
+                var shortBudget = new ValidationServiceOptions { RestoreTimeout = TimeSpan.FromMilliseconds(200) };
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
+                    WorkspaceTools.RestoreAndReloadIfRequiredAsync(
+                        executor, shortBudget, manager, status with { RestoreRequired = true },
+                        autoRestore: true, NullLogger.Instance, owner));
+                Assert.IsFalse(runner.RestoreStarted, "queue wait must count against the restore budget; restore never starts.");
+                runner.ReleaseBuild.SetResult();
+            });
+    }
+
+    private static async Task RunWithOwnedBuildAsync(
+        string copiedSolutionPath,
+        WorkspaceStatusDto status,
+        GateProbeCommandRunner runner,
+        GatedCommandExecutor executor,
+        Func<Task, TimeSpan, Task> waitForBuild,
+        Action<Task>? observeHolder,
+        Func<Task, CancellationToken, Action<Task>, Task> body)
+    {
+        using var owner = new CancellationTokenSource();
+        Task? holder = null;
+        Task? restore = null;
+        Exception? primaryFailure = null;
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                try
+                {
+                    holder = executor.ExecuteAsync(
+                        status.WorkspaceId, copiedSolutionPath, ["build"], TimeSpan.FromMinutes(1), owner.Token);
+                    observeHolder?.Invoke(holder);
+                    await waitForBuild(runner.BuildStarted.Task, TimeSpan.FromSeconds(10));
+                    await body(holder, owner.Token, task => restore = task);
+                    await holder;
+                }
+                catch (Exception failure)
+                {
+                    primaryFailure = failure;
+                    throw;
+                }
+            },
+            async () => await owner.CancelAsync(),
+            CleanupFailureCollector.FromAction(() => runner.ReleaseBuild.TrySetResult()),
+            CleanupFailureCollector.FromAction(() => runner.ReleaseRestore.TrySetResult()),
+            () => JoinAsync(holder),
+            () => JoinAsync(restore));
+
+        async ValueTask JoinAsync(Task? task)
+        {
+            if (task is null) return;
+            try { await task; }
+            catch (OperationCanceledException) when (task.IsCanceled && owner.IsCancellationRequested) { }
+            catch (Exception failure) when (ReferenceEquals(failure, primaryFailure)) { }
+        }
+    }
+
     /// <summary>
     /// Fake runner: a "build" command blocks until released; a "restore" command records whether
     /// it started and whether the build was still in flight at that moment.
     /// </summary>
-    private sealed class GateProbeCommandRunner : IDotnetCommandRunner
+    private sealed class GateProbeCommandRunner(bool holdRestore = false, bool signalBuildStarted = true) : IDotnetCommandRunner
     {
         private volatile bool _buildInFlight;
         private volatile bool _restoreStarted;
@@ -407,7 +586,17 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
 
         public TaskCompletionSource BuildStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public TaskCompletionSource BuildEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public TaskCompletionSource ReleaseBuild { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource RestoreEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ReleaseRestore { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource RestoreCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource RestoreExited { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool RestoreStarted => _restoreStarted;
 
@@ -423,7 +612,8 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
             if (arguments[0] == "build")
             {
                 _buildInFlight = true;
-                BuildStarted.SetResult();
+                BuildEntered.SetResult();
+                if (signalBuildStarted) BuildStarted.SetResult();
                 try
                 {
                     await ReleaseBuild.Task.WaitAsync(ct);
@@ -437,6 +627,17 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
             {
                 _restoreStarted = true;
                 _restoreOverlappedBuild = _buildInFlight;
+                if (holdRestore)
+                {
+                    RestoreEntered.SetResult();
+                    try { await ReleaseRestore.Task.WaitAsync(ct); }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        RestoreCancelled.SetResult();
+                        throw;
+                    }
+                    finally { RestoreExited.SetResult(); }
+                }
             }
 
             return new CommandExecutionDto(
