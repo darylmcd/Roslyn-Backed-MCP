@@ -1,6 +1,6 @@
 # process-pipe-worker-probe-cleanup-ownership — Preserve isolated probe failure and cleanup ownership
 
-**row:** `process-pipe-worker-probe-cleanup-ownership` · **pri:** `Medium` · **size:** `S` · **verified:** `847d7f94a4f3565da05208010a1397da04f1047f`
+**row:** `process-pipe-worker-probe-cleanup-ownership` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 
@@ -24,3 +24,7 @@
 ## Context
 
 - Independent nonblocking follow-up; no dependency from restore-callers-missing-packages-path or the finite closeout.
+
+## Notes
+
+Eligibility review at `99474fbf79baef179956977650eea2ade9a5d49f` (L2/pre-existing/P2, source inspection). `tests/ProcessPipeWorkerProbe/Program.cs:146–153` and `tests/GitFixtureWorkerProbe/Program.cs:57–63` share the release-first, fixed pool reset, unbounded wait mechanism. The real Git alias leaf publishes only `entered`; its root or inherited-pipe completion cannot prove leaf termination. `tests/RoslynMcp.Tests/Helpers/PwshScriptRunner.cs:176–235` privately owns the root, readers and final drain. Both parents in `PwshScriptRunnerTests.cs:65–111` can delete material after their 45-second timeout while the held child fallback is 60 seconds, and assembly cleanup also owns roots below `TestTempRoot.Current`. Before selecting, prove every exact native and reader owner reaches terminal within the retained bounds for startup and cleanup faults, or obtain a reviewed design for a live handoff that retains exact ownership and the fixture through the outer deadline. A PID or path receipt alone cannot establish ownership. Keep both probes in scope, deadlines unchanged, and reproduce causal red once the witness can safely reap its own real process tree. No implementation or regression was run. This test-only scope does not affect the stable wire.
