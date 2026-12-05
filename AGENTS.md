@@ -43,6 +43,15 @@ Read these files in order before doing work:
 
 After the required reads, use `ai_docs/planning_index.md` for next-step routing and `ai_docs/README.md` for task-specific documents.
 
+## Observability
+
+| Need | Contract |
+|---|---|
+| Sink | `ROSLYNMCP_OBSERVABILITY_SINK`. See [sink modes](docs/stdio-client-integration.md#operator-observability). |
+| Active log | Read `server_info.observability.logFile` for the file sink. See [path and rotation](docs/stdio-client-integration.md#operator-observability). |
+| Events | Read the [event ID catalog](docs/stdio-client-integration.md#event-id-catalog). |
+| Recipes | [Correlate one request](docs/stdio-client-integration.md#correlate-one-request) or [check connection health](docs/stdio-client-integration.md#connection-health). |
+
 ## Conflict Precedence
 
 The Standing Engineering Directives govern this chain, and repo documents are claims to verify (global rule). Between this repo's files:
