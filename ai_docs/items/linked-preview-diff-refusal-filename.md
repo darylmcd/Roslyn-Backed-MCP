@@ -1,6 +1,6 @@
 # linked-preview-diff-refusal-filename — Omit the filename from divergent physical preview refusals
 
-**row:** `linked-preview-diff-refusal-filename` · **pri:** `Medium` · **size:** `S` · **deps:** `cross-project-public-refusals-echo-input`
+**row:** `linked-preview-diff-refusal-filename` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 
