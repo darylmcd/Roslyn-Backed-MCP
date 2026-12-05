@@ -58,13 +58,15 @@ public sealed class FileEditsDtoTests
         var dto = new FileEditsDto(SamplePath, new[] { Edit(1, "original") });
         if (dto.Edits is System.Collections.ICollection legacy)
         {
-            object synchronizationRoot;
-            try { synchronizationRoot = legacy.SyncRoot; }
-            catch (NotSupportedException) { return; }
-            if (synchronizationRoot is IList<TextEditDto> mutable)
+            var replacement = Edit(1, "changed");
+            try
             {
-                try { mutable[0] = Edit(1, "changed"); }
-                catch (NotSupportedException) { }
+                if (legacy.SyncRoot is IList<TextEditDto> mutable)
+                    mutable[0] = replacement;
+            }
+            catch (NotSupportedException)
+            {
+                // Either the getter or the write refused the operation. Verify the snapshot below.
             }
         }
         Assert.AreEqual(Edit(1, "original"), dto.Edits[0]);
