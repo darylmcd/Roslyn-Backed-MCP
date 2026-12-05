@@ -77,7 +77,8 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
                     {
                         var diskContent = await File.ReadAllTextAsync(candidateFile, ct).ConfigureAwait(false);
                         if (RewriteDiRegistration(diskContent, typeName, generatedInterface.QualifiedName) != diskContent)
-                            throw new PublicInvalidOperationException($"DI registration file '{candidateFile}' is not mapped to a C# document in the workspace.");
+                            throw new PublicInvalidOperationException(
+                                "A DI registration file is not mapped to a C# document in the workspace. Include the registration file in a loaded C# project and retry.");
                     }
                     continue;
                 }
@@ -86,7 +87,8 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
                 var texts = await Task.WhenAll(documents.Select(document => document.GetTextAsync(ct))).ConfigureAwait(false);
                 var content = texts[0].ToString();
                 if (texts.Skip(1).Any(text => text.ToString() != content))
-                    throw new PublicInvalidOperationException($"Linked C# documents at '{candidateFile}' have divergent content.");
+                    throw new PublicInvalidOperationException(
+                        "Linked C# documents have divergent content. Reload the workspace and reconcile the linked copies before previewing again.");
                 var updatedContent = RewriteDiRegistration(content, typeName, generatedInterface.QualifiedName);
                 if (updatedContent == content) continue;
                 foreach (var document in documents)

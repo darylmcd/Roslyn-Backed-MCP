@@ -64,7 +64,10 @@ public sealed class CrossProjectUnsupportedKindRefusalTests : IsolatedWorkspaceT
         var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             PreviewAsync(workspace, route, sourcePath, "Selected"));
 
-        Assert.AreEqual("Type 'Selected' was not found in the source document.", ex.Message);
+        StringAssert.Contains(ex.Message, "not found in the source document");
+        StringAssert.Contains(ex.Message, "Select a declaration");
+        Assert.IsFalse(ex.Message.Contains("Selected", StringComparison.Ordinal), ex.Message);
+        Assert.IsNull(ex.InnerException);
     }
 
     private static async Task<(IsolatedWorkspaceScope Workspace, string SourcePath)> PrepareAsync(string source)
