@@ -1,6 +1,6 @@
 # test-inconclusive-count-unbudgeted — Nothing bounds the inconclusive test count
 
-**row:** `test-inconclusive-count-unbudgeted` · **pri:** `Medium` · **size:** `M` · **verified:** `847d7f94a4f3565da05208010a1397da04f1047f`
+**row:** `test-inconclusive-count-unbudgeted` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -10,7 +10,7 @@
 
 ## Acceptance
 
-- [ ] The release/CI test step reads the TRX counters and fails when the not-executed/inconclusive count exceeds a committed per-OS expectation (the OS-only guards are the expected set); the expectation lives in a file a PR must edit to raise it. (`eng/verify-release.ps1` reads `NotExecuted` only to prove each docs-tier consumer class ran; it carries no count budget.)
+- [ ] The release and CI test steps count not-executed and inconclusive cases from individual TRX `UnitTestResult` outcomes, check consistency against summary total and executed counts, and fail when the count exceeds a committed per-OS expectation. The OS-only guards are the expected set. Raising the expectation requires a PR to change its file. (`eng/verify-release.ps1` reads `NotExecuted` only to prove each docs-tier consumer class ran; it carries no count budget.)
 - [ ] The six fixture-or-product-shape inconclusives become failures or real assertions: `SymbolDisambiguationElicitationTests.cs:119` and `:492`, `Services/WorkspaceDriftServiceTests.cs:171`, `AnalysisToolsTests.cs:310` (its own comment says "fail loudly"), and the two remaining ones the classification finds.
 - [x] `Support/GitFixtureRunner.cs` no longer turns every exception into not-run: `RequireAvailableAsync` (lines 44-55) now yields Inconclusive only for a Win32 "git not found" (native error 2 or 3); any other failure propagates.
 
@@ -29,3 +29,5 @@
 ## Notes
 
 2026-11-20: re-derived at 847d7f94: GitFixtureRunner now only maps git-not-found to Inconclusive (bullet 3 done); no TRX inconclusive budget exists in verify-release.ps1; Assert.Inconclusive lines now 141 (was ~95).
+
+Current test runner evidence from test-only candidate `2de01d5926acb8553af215ff77915e7cf5482a2d`: actual Linux VSTest emitted `total=19 executed=15 passed=15 inconclusive=0 notExecuted=0` in `ResultSummary/Counters`, despite four individual `UnitTestResult` records with `outcome=NotExecuted` and explicit Windows reparse-point unsupported messages. The exact old run counted all 19 as executed/passed. Qualify any future budget against individual case outcomes and consistency with total/executed; a sole `notExecuted` or `inconclusive` counter misses these actual unsupported cases. Evidence from the audited MSTest fixture `AnalyzerShadowSweepPathAuthorityTests` and the real Linux TRX, not a missing-run simulation.

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
@@ -52,26 +53,18 @@ public sealed class TypeConsumerPaginationWireTests : IsolatedWorkspaceTestBase
         }
 
         var requests = new ConcurrentQueue<string>();
-        await using var harness = await ProductionParityMcpHarness.CreateAsync("type-consumer-pagination", version, services =>
-        {
-            services.AddSingleton(new SecurityOptions { SanctionedRoots = [workspace.RootPath] });
-            services.AddMcpServer().WithMessageFilters(filters => filters.AddIncomingFilter(next => async (context, ct) =>
-            {
-                requests.Enqueue(JsonSerializer.Serialize(context.JsonRpcMessage, McpJsonUtilities.DefaultOptions));
-                await next(context, ct);
-            }));
-        });
+        await using var harness = await CreateHarnessAsync("type-consumer-pagination", version, workspace, requests);
 
         Assert.AreEqual(version, harness.Client.NegotiatedProtocolVersion);
         var prior = harness.RawServerMessages.Count;
         await harness.Client.ListToolsAsync(new ListToolsRequestParams(), CancellationToken.None);
-        var schemaFrame = CaptureResponse(prior, "tool-catalog", summarizeCatalog: true);
+        var schemaFrame = CaptureResponse(harness, requests, version, prior, "tool-catalog", summarizeCatalog: true);
         var declarations = schemaFrame["result"]!["tools"]!.AsArray().Select(node => node!.AsObject()).ToArray();
 
         prior = harness.RawServerMessages.Count;
         await harness.Client.CallToolAsync("workspace_load",
             Args(("path", workspace.SolutionPath), ("autoRestore", false), ("prewarm", false)), cancellationToken: CancellationToken.None);
-        var loadFrame = CaptureResponse(prior, "workspace-load");
+        var loadFrame = CaptureResponse(harness, requests, version, prior, "workspace-load");
         var loaded = ReadPayload(loadFrame, version, isError: false);
         var id = loaded["workspaceId"]!.GetValue<string>();
 
@@ -177,35 +170,230 @@ public sealed class TypeConsumerPaginationWireTests : IsolatedWorkspaceTestBase
 
         Assert.HasCount(0, metadataFailures, string.Join(Environment.NewLine, metadataFailures));
 
-        async Task<JsonObject> CallAsync(string tool, string label, Dictionary<string, object?> arguments)
+        Task<JsonObject> CallAsync(string tool, string label, Dictionary<string, object?> arguments) =>
+            CaptureToolCallAsync(harness, requests, version, tool, label, arguments);
+    }
+
+    [TestMethod]
+    [DataRow("2025-11-25")]
+    [DataRow("2026-07-28")]
+    public async Task FindTypeConsumers_ClassifiesOnlyInvokedStaticMembersAsInvocations(string version)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "InvocationTarget.cs"),
+            """
+            namespace SampleLib;
+
+            public class InvocationTarget : InvocationBase
+            {
+                public static readonly string Field = "field";
+                public static string Property => "property";
+                public static readonly System.Func<int> DelegateField = () => 1;
+                public static System.Func<int> DelegateProperty => () => 1;
+                public static string Call() => "call";
+                public static string Call(string value) => value;
+                public static string Call(object value) => value.ToString()!;
+                public static string Generic<T>() => typeof(T).Name;
+                public static class Nested<T>
+                {
+                    public static int Call() => 1;
+                }
+            }
+
+            public class InvocationBase
+            {
+                public static int Inherited() => 1;
+            }
+
+            public static class Unrelated<T>
+            {
+                public static int Call<TArg>() => 1;
+            }
+            """);
+
+        var fixtureCases = new (string Name, string Body, string Kind)[]
         {
-            var before = harness.RawServerMessages.Count;
-            await harness.Client.CallToolAsync(tool, arguments, cancellationToken: CancellationToken.None);
-            return CaptureResponse(before, label);
+            ("FieldArgument", "return string.Concat(InvocationTarget.Field);", "other"),
+            ("PropertyRead", "return InvocationTarget.Property;", "other"),
+            ("MethodGroup", "return (System.Func<string>)InvocationTarget.Call;", "other"),
+            ("FieldReceiver", "return InvocationTarget.Field.Trim();", "other"),
+            ("PropertyReceiver", "return InvocationTarget.Property.Trim();", "other"),
+            ("DelegateField", "return InvocationTarget.DelegateField();", "other"),
+            ("DelegateProperty", "return InvocationTarget.DelegateProperty();", "other"),
+            ("ReceiverTypeArgument", "return Unrelated<InvocationTarget>.Call<string>();", "other"),
+            ("MethodTypeArgument", "return Unrelated<string>.Call<InvocationTarget>();", "other"),
+            ("StaticCall", "return InvocationTarget.Call();", "invocation"),
+            ("NamespaceAlias", "return Lib.InvocationTarget.Call();", "invocation"),
+            ("GlobalQualified", "return global::SampleLib.InvocationTarget.Call();", "invocation"),
+            ("NestedGeneric", "return InvocationTarget.Nested<string>.Call();", "invocation"),
+            ("FullyQualifiedNested", "return global::SampleLib.InvocationTarget.Nested<string>.Call();", "invocation"),
+            ("StaticGenericMethod", "return InvocationTarget.Generic<string>();", "invocation"),
+            ("FollowedByCall", "return InvocationTarget.Call().Trim();", "invocation"),
+            ("InheritedCall", "return InvocationTarget.Inherited();", "invocation"),
+            ("DynamicArgument", "dynamic value = \"call\"; return InvocationTarget.Call(value);", "invocation"),
+        };
+        foreach (var (name, body, _) in fixtureCases)
+        {
+            await WriteConsumerAsync(name, body);
         }
 
-        JsonObject CaptureResponse(int before, string label, bool summarizeCatalog = false)
+        await WriteConsumerAsync("Mixed", "return string.Concat(InvocationTarget.Call(), InvocationTarget.Field, InvocationTarget.Property);");
+        await WriteConsumerAsync("PredefinedReceiver", """return int.Parse("1");""");
+        await WriteConsumerAsync("QualifiedPredefinedReceiver", """return System.Int32.Parse("1");""");
+        var linkedPath = await WriteLinkedConsumerAsync(workspace);
+
+        var requests = new ConcurrentQueue<string>();
+        await using var harness = await CreateHarnessAsync("type-consumer-invocations", version, workspace, requests);
+        Assert.AreEqual(version, harness.Client.NegotiatedProtocolVersion);
+        var loaded = await CallAsync("workspace_load", "kind-workspace-load",
+            Args(("path", workspace.SolutionPath), ("autoRestore", false), ("prewarm", false)));
+        var id = loaded["workspaceId"]!.GetValue<string>();
+        foreach (var projectName in new[] { "SampleLib", "SampleApp" })
         {
-            var rawResponse = harness.RawServerMessages.Skip(before)
-                .Select(raw => JsonNode.Parse(raw)!.AsObject())
-                .Single(node => node.ContainsKey("id") && (node.ContainsKey("result") || node.ContainsKey("error")));
-            var request = requests.Select(raw => JsonNode.Parse(raw)!.AsObject())
-                .Single(node => node.ContainsKey("method") && JsonNode.DeepEquals(node["id"], rawResponse["id"]));
-            Console.WriteLine($"PAGINATION-WIRE {version} {label} request {request.ToJsonString()}");
-            if (summarizeCatalog)
-            {
-                var selected = rawResponse["result"]!["tools"]!.AsArray()
-                    .Where(node => node!["name"]!.GetValue<string>() is Tool or "find_consumers" or "find_references");
-                var catalogView = rawResponse.DeepClone().AsObject();
-                catalogView["result"]!["tools"] = new JsonArray(selected.Select(node => node!.DeepClone()).ToArray());
-                Console.WriteLine($"PAGINATION-WIRE {version} {label} response {catalogView.ToJsonString()}");
-            }
-            else
-            {
-                Console.WriteLine($"PAGINATION-WIRE {version} {label} response {rawResponse.ToJsonString()}");
-            }
-            return rawResponse;
+            var check = await CallAsync("compile_check", $"kind-compile-{projectName}",
+                Args(("workspaceId", id), ("projectName", projectName), ("severity", "Error")));
+            var evidence = check.ToJsonString();
+            Assert.AreEqual("project", check["actualScope"]!.GetValue<string>(), evidence);
+            Assert.IsTrue(check["success"]!.GetValue<bool>(), evidence);
+            Assert.AreEqual(1, check["completedProjects"]!.GetValue<int>(), evidence);
+            Assert.AreEqual(1, check["totalProjects"]!.GetValue<int>(), evidence);
+            Assert.AreEqual(0, check["errorCount"]!.GetValue<int>(), evidence);
+            Assert.HasCount(0, check["diagnostics"]!.AsArray(), evidence);
         }
+
+        var result = await CallAsync(Tool, "invocation-kinds",
+            Args(("workspaceId", id), ("typeName", "SampleLib.InvocationTarget")));
+        var predefined = await CallAsync(Tool, "predefined-invocation-kinds",
+            Args(("workspaceId", id), ("typeName", "System.Int32")));
+
+        var expectedCount = fixtureCases.Length + 2;
+        Assert.AreEqual(expectedCount, result["count"]!.GetValue<int>());
+        Assert.AreEqual(expectedCount, result["totalCount"]!.GetValue<int>());
+        Assert.IsFalse(result["hasMore"]!.GetValue<bool>());
+        var items = result["items"]!.AsArray();
+        Assert.HasCount(expectedCount, items);
+        var orderedPaths = fixtureCases.Select(fixture => ConsumerPath(fixture.Name))
+            .OrderBy(path => path, StringComparer.Ordinal).Prepend(linkedPath).Prepend(ConsumerPath("Mixed"));
+        CollectionAssert.AreEqual(orderedPaths.ToArray(),
+            items.Select(item => item!["filePath"]!.GetValue<string>()).ToArray());
+
+        var kindFailures = new List<string>();
+        foreach (var (name, _, kind) in fixtureCases)
+        {
+            CheckKinds(result, ConsumerPath(name), 1, kind);
+        }
+        CheckKinds(result, ConsumerPath("Mixed"), 3, "invocation", "other");
+        CheckKinds(result, linkedPath, 2, "field", "invocation");
+        CheckKinds(predefined, ConsumerPath("PredefinedReceiver"), 1, "invocation");
+        CheckKinds(predefined, ConsumerPath("QualifiedPredefinedReceiver"), 1, "invocation");
+        Assert.HasCount(0, kindFailures, string.Join(Environment.NewLine, kindFailures));
+
+        string ConsumerPath(string name) => workspace.GetPath("SampleLib", name + "Consumer.cs");
+
+        Task WriteConsumerAsync(string name, string body) =>
+            File.WriteAllTextAsync(ConsumerPath(name),
+                $$"""
+                using Lib = SampleLib;
+                namespace SampleLib;
+                public static class {{name}}Consumer
+                {
+                    public static object Read() { {{body}} }
+                }
+                """);
+
+        async Task<JsonObject> CallAsync(string tool, string label, Dictionary<string, object?> arguments) =>
+            ReadPayload(await CaptureToolCallAsync(harness, requests, version, tool, label, arguments), version, isError: false);
+
+        void CheckKinds(JsonObject payload, string path, int count, params string[] expected)
+        {
+            var item = payload["items"]!.AsArray().Single(node => node!["filePath"]!.GetValue<string>() == path)!.AsObject();
+            CollectionAssert.AreEquivalent(new[] { "filePath", "kinds", "count" }, item.Select(pair => pair.Key).ToArray(), path);
+            Assert.AreEqual(count, item["count"]!.GetValue<int>(), path);
+            var actual = item["kinds"]!.AsArray().Select(node => node!.GetValue<string>());
+            if (!expected.SequenceEqual(actual, StringComparer.Ordinal))
+            {
+                kindFailures.Add($"{Path.GetFileName(path)} expected [{string.Join(", ", expected)}], got [{string.Join(", ", actual)}]");
+            }
+        }
+    }
+
+    private static async Task<string> WriteLinkedConsumerAsync(IsolatedWorkspaceScope workspace)
+    {
+        const string linkedName = "LinkedInvocationConsumer.cs";
+        var linkedPath = workspace.GetPath(linkedName);
+        await File.WriteAllTextAsync(linkedPath,
+            """
+            namespace SampleLib;
+            public sealed class LinkedInvocationConsumer
+            {
+            #if LINKED_FIELD
+                public InvocationTarget? Field;
+            #else
+                public static string Read() => InvocationTarget.Call();
+            #endif
+            }
+            """);
+
+        foreach (var projectName in new[] { "SampleLib", "SampleApp" })
+        {
+            var projectPath = workspace.GetPath(projectName, projectName + ".csproj");
+            var project = XDocument.Load(projectPath);
+            project.Root!.Add(new XElement("ItemGroup", new XElement("Compile",
+                new XAttribute("Include", $"../{linkedName}"), new XAttribute("Link", linkedName))));
+            if (projectName == "SampleLib")
+            {
+                project.Root.Add(new XElement("PropertyGroup",
+                    new XElement("DefineConstants", "$(DefineConstants);LINKED_FIELD")));
+            }
+            project.Save(projectPath);
+        }
+        return linkedPath;
+    }
+
+    private static Task<InMemoryMcpClientServerHarness> CreateHarnessAsync(
+        string name, string version, IsolatedWorkspaceScope workspace, ConcurrentQueue<string> requests) =>
+        ProductionParityMcpHarness.CreateAsync(name, version, services =>
+        {
+            services.AddSingleton(new SecurityOptions { SanctionedRoots = [workspace.RootPath] });
+            services.AddMcpServer().WithMessageFilters(filters => filters.AddIncomingFilter(next => async (context, ct) =>
+            {
+                requests.Enqueue(JsonSerializer.Serialize(context.JsonRpcMessage, McpJsonUtilities.DefaultOptions));
+                await next(context, ct);
+            }));
+        });
+
+    private static async Task<JsonObject> CaptureToolCallAsync(
+        InMemoryMcpClientServerHarness harness, ConcurrentQueue<string> requests, string version,
+        string tool, string label, Dictionary<string, object?> arguments)
+    {
+        var before = harness.RawServerMessages.Count;
+        await harness.Client.CallToolAsync(tool, arguments, cancellationToken: CancellationToken.None);
+        return CaptureResponse(harness, requests, version, before, label);
+    }
+
+    private static JsonObject CaptureResponse(
+        InMemoryMcpClientServerHarness harness, ConcurrentQueue<string> requests, string version,
+        int before, string label, bool summarizeCatalog = false)
+    {
+        var rawResponse = harness.RawServerMessages.Skip(before)
+            .Select(raw => JsonNode.Parse(raw)!.AsObject())
+            .Single(node => node.ContainsKey("id") && (node.ContainsKey("result") || node.ContainsKey("error")));
+        var request = requests.Select(raw => JsonNode.Parse(raw)!.AsObject())
+            .Single(node => node.ContainsKey("method") && JsonNode.DeepEquals(node["id"], rawResponse["id"]));
+        Console.WriteLine($"PAGINATION-WIRE {version} {label} request {request.ToJsonString()}");
+        if (summarizeCatalog)
+        {
+            var selected = rawResponse["result"]!["tools"]!.AsArray()
+                .Where(node => node!["name"]!.GetValue<string>() is Tool or "find_consumers" or "find_references");
+            var catalogView = rawResponse.DeepClone().AsObject();
+            catalogView["result"]!["tools"] = new JsonArray(selected.Select(node => node!.DeepClone()).ToArray());
+            Console.WriteLine($"PAGINATION-WIRE {version} {label} response {catalogView.ToJsonString()}");
+        }
+        else
+        {
+            Console.WriteLine($"PAGINATION-WIRE {version} {label} response {rawResponse.ToJsonString()}");
+        }
+        return rawResponse;
     }
 
     private static JsonObject ReadPayload(JsonObject frame, string version, bool isError)
