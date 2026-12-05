@@ -13,7 +13,7 @@ internal sealed record FixAllDiagnosticCollectionContext(
     FixAllScope Scope,
     Document TargetDocument,
     Project TargetProject,
-    ImmutableArray<DiagnosticAnalyzer> Analyzers);
+    ImmutableArray<DiagnosticAnalyzer> IdeFeaturesAnalyzers);
 
 internal sealed class FixAllDiagnosticCollectionUnavailableException : InvalidOperationException;
 
@@ -54,11 +54,10 @@ internal sealed class FixAllDiagnosticCollector(ICompilationCache compilationCac
         }
 
         var builder = ImmutableDictionary.CreateBuilder<Document, ImmutableArray<Diagnostic>>();
-        var projects = originalProjects.Select(project => solution.GetProject(project.Id));
-
-        foreach (var project in projects)
+        foreach (var originalProject in originalProjects)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var project = solution.GetProject(originalProject.Id);
             if (project is null)
             {
                 return null;
@@ -71,35 +70,19 @@ internal sealed class FixAllDiagnosticCollector(ICompilationCache compilationCac
                 return null;
             }
 
-            IEnumerable<Diagnostic> diagnostics;
-            if (!context.Analyzers.IsDefaultOrEmpty)
-            {
-                var relevantAnalyzers = context.Analyzers
-                    .Where(analyzer => analyzer.SupportedDiagnostics.Any(
-                        descriptor => descriptor.Id == context.DiagnosticId))
-                    .ToImmutableArray();
+            // Select from the original project in both passes, so a provider cannot make
+            // residual diagnostics disappear by removing an analyzer reference from the candidate.
+            var projectAnalyzers = GetProjectAnalyzers(originalProject, context.DiagnosticId, cancellationToken);
+            var analyzers = FixAllService.SelectAnalyzersForFixAllCollection(
+                context.DiagnosticId, context.IdeFeaturesAnalyzers, projectAnalyzers);
 
-                if (!relevantAnalyzers.IsEmpty)
-                {
-                    var compilationWithAnalyzers = compilation.WithAnalyzers(relevantAnalyzers);
-                    var analyzerDiagnostics = await compilationWithAnalyzers
-                        .GetAnalyzerDiagnosticsAsync(cancellationToken)
-                        .ConfigureAwait(false);
-                    diagnostics = analyzerDiagnostics.Where(IsRequestedSourceDiagnostic);
-                }
-                else
-                {
-                    diagnostics = compilation.GetDiagnostics(cancellationToken)
-                        .Where(IsRequestedSourceDiagnostic);
-                }
-            }
-            else
-            {
-                diagnostics = compilation.GetDiagnostics(cancellationToken)
-                    .Where(IsRequestedSourceDiagnostic);
-            }
+            var diagnostics = analyzers.IsEmpty
+                ? compilation.GetDiagnostics(cancellationToken)
+                : await compilation.WithAnalyzers(analyzers, project.AnalyzerOptions)
+                    .GetAnalyzerDiagnosticsAsync(cancellationToken).ConfigureAwait(false);
 
-            foreach (var group in diagnostics.GroupBy(diagnostic => diagnostic.Location.SourceTree))
+            foreach (var group in diagnostics.Where(IsRequestedSourceDiagnostic)
+                         .GroupBy(diagnostic => diagnostic.Location.SourceTree))
             {
                 if (group.Key is null)
                 {
@@ -121,5 +104,26 @@ internal sealed class FixAllDiagnosticCollector(ICompilationCache compilationCac
 
         bool IsRequestedSourceDiagnostic(Diagnostic diagnostic) =>
             diagnostic.Id == context.DiagnosticId && diagnostic.Location.IsInSource;
+    }
+
+    private static ImmutableArray<DiagnosticAnalyzer> GetProjectAnalyzers(
+        Project project,
+        string diagnosticId,
+        CancellationToken cancellationToken)
+    {
+        var analyzers = new HashSet<DiagnosticAnalyzer>(ReferenceEqualityComparer.Instance);
+        foreach (var reference in project.AnalyzerReferences)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var analyzer in reference.GetAnalyzers(project.Language))
+            {
+                if (analyzer.SupportedDiagnostics.Any(descriptor => descriptor.Id == diagnosticId))
+                {
+                    analyzers.Add(analyzer);
+                }
+            }
+        }
+
+        return [.. analyzers];
     }
 }

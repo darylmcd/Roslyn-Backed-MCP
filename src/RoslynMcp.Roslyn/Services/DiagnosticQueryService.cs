@@ -147,12 +147,13 @@ internal sealed class DiagnosticQueryService
             return cachedResult;
         }
 
-        // Default to Info so totals align with the returned rows. Hidden diagnostics remain
-        // excluded, and the host tool owns page-size bounding.
+        // Default to Info for returned rows. Hidden project diagnostics remain excluded,
+        // and the host tool owns page-size bounding.
         DiagnosticSeverity? minSeverity = ParseSeverity(filters.Severity) ?? DiagnosticSeverity.Info;
         var workspaceScope = await BuildWorkspaceScopeAsync(
             workspaceId,
             filters.File,
+            filters.DiagnosticId,
             minSeverity,
             ct).ConfigureAwait(false);
         var projectResults = await CollectProjectResultsAsync(
@@ -179,11 +180,12 @@ internal sealed class DiagnosticQueryService
     private async Task<WorkspaceDiagnosticScope> BuildWorkspaceScopeAsync(
         string workspaceId,
         string? fileFilter,
+        string? diagnosticIdFilter,
         DiagnosticSeverity? minSeverity,
         CancellationToken ct)
     {
-        // Workspace diagnostics are normalized at workspace-load ingress. Apply the file and
-        // severity filters independently so aggregate totals remain severity-invariant.
+        // Workspace diagnostics are normalized at workspace-load ingress. Scope totals by file
+        // before applying the row filters.
         var rawWorkspace = (await _workspace.GetStatusAsync(workspaceId, ct).ConfigureAwait(false))
             .WorkspaceDiagnostics;
         var canonicalFilter = fileFilter is null ? null : PhysicalPathResolver.Resolve(fileFilter);
@@ -198,7 +200,7 @@ internal sealed class DiagnosticQueryService
                 .ToList();
         return new WorkspaceDiagnosticScope(
             matchingFile,
-            FilterDiagnostics(matchingFile, minSeverity));
+            FilterDiagnostics(matchingFile, diagnosticIdFilter, minSeverity));
     }
 
     private async Task<IReadOnlyList<DiagnosticProjectAnalysisResult>> CollectProjectResultsAsync(
@@ -328,15 +330,17 @@ internal sealed class DiagnosticQueryService
 
     private static List<DiagnosticDto> FilterDiagnostics(
         IReadOnlyList<DiagnosticDto> diagnostics,
+        string? diagnosticIdFilter,
         DiagnosticSeverity? minSeverity) =>
         diagnostics
             .Where(diagnostic =>
-                !minSeverity.HasValue
-                || !Enum.TryParse<DiagnosticSeverity>(
-                    diagnostic.Severity,
-                    ignoreCase: true,
-                    out var severity)
-                || severity >= minSeverity.Value)
+                DiagnosticSeverityPolicy.MatchesDiagnosticId(diagnostic.Id, diagnosticIdFilter)
+                && (!minSeverity.HasValue
+                    || !Enum.TryParse<DiagnosticSeverity>(
+                        diagnostic.Severity,
+                        ignoreCase: true,
+                        out var severity)
+                    || severity >= minSeverity.Value))
             .ToList();
 
     private sealed record WorkspaceDiagnosticScope(

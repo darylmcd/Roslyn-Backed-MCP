@@ -36,7 +36,7 @@ internal sealed class DiagnosticProjectAnalyzer(
                 Location: null);
             return new DiagnosticProjectAnalysisResult(
                 [miss],
-                [miss],
+                DiagnosticSeverityPolicy.MatchesDiagnosticId(miss.Id, diagnosticIdFilter) ? [miss] : [],
                 [],
                 [],
                 []);

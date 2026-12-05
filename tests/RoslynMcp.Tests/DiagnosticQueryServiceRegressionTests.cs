@@ -3,6 +3,7 @@ using System.Composition;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Host;
 using Microsoft.CodeAnalysis.Host.Mef;
@@ -25,6 +26,7 @@ namespace RoslynMcp.Tests;
 [TestClass]
 public sealed class DiagnosticQueryServiceRegressionTests
 {
+    internal const string FixAllDiagnosticId = "RMCPTESTFIX001";
     private const string ConfigurableDiagnosticId = "RMCPTEST001";
     private const string DescriptorFailureDiagnosticId = "RMCPTEST002";
     private const string GeneratorDiagnosticId = "RMCPGEN001";
@@ -489,6 +491,86 @@ public sealed class DiagnosticQueryServiceRegressionTests
         }
     }
 
+
+    [TestMethod]
+    [DataRow(null, null)]
+    [DataRow("Info", "cs0246")]
+    [DataRow("Error", "rmcptest001")]
+    [DataRow("Warning", "rmcpgen001")]
+    [DataRow("Error", "rmcpgen001")]
+    [DataRow("Error", "load001")]
+    [DataRow(null, "Absent")]
+    public async Task GetDiagnosticsAsync_DiagnosticIdNarrowsAllBucketsWithoutChangingTotals(
+        string? severity, string? diagnosticId)
+    {
+        using var workspace = new AdhocWorkspace();
+        var project = CreateDiagnosticProject(workspace, new ConfigurableWarningAnalyzer(), escalateWarningToError: true);
+        var document = project.Documents.Single();
+        var path = document.FilePath!;
+        Assert.IsTrue(workspace.TryApplyChanges(project.Solution.WithDocumentText(
+            document.Id, SourceText.From("internal sealed class Probe : MissingType { }"))));
+        var current = workspace.CurrentSolution;
+        var tree = await current.GetDocument(document.Id)!.GetSyntaxTreeAsync();
+        Assert.IsNotNull(tree);
+        var location = Location.Create(tree, new TextSpan(0, 1));
+        var generatorRule = new DiagnosticDescriptor(
+            GeneratorDiagnosticId, "Generator warning", "Generator warning", "Testing",
+            DiagnosticSeverity.Warning, isEnabledByDefault: true);
+        var manager = new VersionedWorkspaceManager("diagnostic-id-projection", current, 1)
+        {
+            WorkspaceDiagnostics =
+            [
+                new("LOAD001", "Workspace error", "Error", "Workspace", path, new(path, 1, 1, 1, 2, null, null)),
+                new("LOAD002", "Workspace info", "Info", "Workspace", path, new(path, 1, 1, 1, 2, null, null)),
+                new("LOAD003", "Unrelated file", "Warning", "Workspace", null),
+            ],
+        };
+        var service = new DiagnosticQueryService(manager,
+            new AdhocCompilationCache([Diagnostic.Create(generatorRule, location)]));
+        var result = await service.GetDiagnosticsAsync(manager.WorkspaceId,
+            new DiagnosticQueryFilters(project.Name, path, severity, diagnosticId), CancellationToken.None);
+
+        var expectedCompilerIds = diagnosticId switch
+        {
+            null => new[] { "CS0246", GeneratorDiagnosticId },
+            "cs0246" => ["CS0246"],
+            "rmcpgen001" when severity == "Warning" => [GeneratorDiagnosticId],
+            _ => [],
+        };
+        var expectedAnalyzerIds = diagnosticId is null or "rmcptest001" ? new[] { ConfigurableDiagnosticId } : [];
+        var expectedWorkspaceIds = diagnosticId switch
+        {
+            null => new[] { "LOAD001", "LOAD002" },
+            "load001" => ["LOAD001"],
+            _ => [],
+        };
+        CollectionAssert.AreEqual(expectedWorkspaceIds, result.WorkspaceDiagnostics.Select(row => row.Id).ToArray());
+        CollectionAssert.AreEqual(expectedCompilerIds, result.CompilerDiagnostics.Select(row => row.Id).ToArray());
+        CollectionAssert.AreEqual(expectedAnalyzerIds, result.AnalyzerDiagnostics.Select(row => row.Id).ToArray());
+        Assert.AreEqual((3, 1, 1, 1, 1, 1), (result.TotalErrors, result.TotalWarnings, result.TotalInfo,
+            result.CompilerErrors, result.AnalyzerErrors, result.WorkspaceErrors));
+    }
+
+    [TestMethod]
+    [DataRow("workspace001", 1)]
+    [DataRow("CS0246", 0)]
+    public async Task GetDiagnosticsAsync_CompilationMissRespectsIdFilter(string diagnosticId, int expectedRows)
+    {
+        var host = MefHostServices.Create(MefHostServices.DefaultAssemblies.Add(typeof(NoCompilationLanguageService).Assembly));
+        using var workspace = new AdhocWorkspace(host);
+        var project = workspace.AddProject("Unsupported", "NoCompilation");
+        var manager = new VersionedWorkspaceManager("missing-compilation", workspace.CurrentSolution, 1);
+        var service = new DiagnosticQueryService(manager, new AdhocCompilationCache());
+
+        var result = await service.GetDiagnosticsAsync(manager.WorkspaceId,
+            new DiagnosticQueryFilters(project.Name, null, "Error", diagnosticId), CancellationToken.None);
+
+        Assert.HasCount(expectedRows, result.CompilerDiagnostics);
+        Assert.IsTrue(result.CompilerDiagnostics.All(row => row.Id == "WORKSPACE001"));
+        Assert.AreEqual(1, result.CompilerErrors);
+        Assert.AreEqual(1, result.TotalErrors);
+    }
+
     [TestMethod]
     public async Task GetDiagnosticsAsync_OlderCompletionCannotReplaceNewerVersionCaches()
     {
@@ -702,6 +784,31 @@ public sealed class DiagnosticQueryServiceRegressionTests
     }
 
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
+    internal sealed class FixAllSentinelAnalyzer(bool requiresAdditionalFile) : DiagnosticAnalyzer
+    {
+        private static readonly DiagnosticDescriptor Rule = new(FixAllDiagnosticId, "Sentinel variable",
+            "Sentinel variable", "Testing", DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
+        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [Rule];
+
+        public override void Initialize(AnalysisContext context)
+        {
+            context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+            context.EnableConcurrentExecution();
+            context.RegisterSyntaxNodeAction(nodeContext =>
+            {
+                var variable = (VariableDeclaratorSyntax)nodeContext.Node;
+                if (variable.Identifier.ValueText != "first")
+                    return;
+                if (requiresAdditionalFile && !nodeContext.Options.AdditionalFiles.Any(file =>
+                    file.GetText(nodeContext.CancellationToken)?.ToString() == Path.GetFileName(variable.SyntaxTree.FilePath)))
+                    return;
+                nodeContext.ReportDiagnostic(Diagnostic.Create(Rule, variable.Identifier.GetLocation()));
+            }, SyntaxKind.VariableDeclarator);
+        }
+    }
+
+    [DiagnosticAnalyzer(LanguageNames.CSharp)]
     private sealed class ConfigurableWarningAnalyzer : DiagnosticAnalyzer
     {
         private static readonly DiagnosticDescriptor Rule = new(
@@ -726,7 +833,7 @@ public sealed class DiagnosticQueryServiceRegressionTests
         }
     }
 
-    private sealed class InMemoryAnalyzerReference(DiagnosticAnalyzer analyzer) : AnalyzerReference
+    internal sealed class InMemoryAnalyzerReference(DiagnosticAnalyzer analyzer) : AnalyzerReference
     {
         public override string Display => "In-memory diagnostic query analyzer";
 
@@ -932,6 +1039,7 @@ public sealed class DiagnosticQueryServiceRegressionTests
         public string WorkspaceId { get; } = workspaceId;
         public Solution Solution { get; private set; } = solution;
         public int Version { get; set; } = initialVersion;
+        public IReadOnlyList<DiagnosticDto> WorkspaceDiagnostics { get; init; } = [];
         public int BlockedStatusRequestCount { get; init; }
         public Task BlockedStatusRequestsStarted => _blockedStatusRequestsStarted.Task;
 
@@ -1033,7 +1141,7 @@ public sealed class DiagnosticQueryServiceRegressionTests
             Projects: [],
             IsLoaded: true,
             IsStale: false,
-            WorkspaceDiagnostics: [],
+            WorkspaceDiagnostics: WorkspaceDiagnostics,
             StaleReason: null,
             RestoreRequired: false,
             BuildRequired: false);

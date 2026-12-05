@@ -98,22 +98,65 @@ public sealed class DiagnosticServiceFilterTotalsTests : SharedWorkspaceTestBase
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task ProjectDiagnostics_FilteredTotalMatchesServiceBeforePagination(bool summary)
+    [DataRow(false, "cs0414")]
+    [DataRow(true, "cs0414")]
+    [DataRow(false, "Absent")]
+    [DataRow(true, "Absent")]
+    public async Task ProjectDiagnostics_IdFiltersBeforePagingOrGroupingWithoutChangingTotals(bool summary, string diagnosticId)
     {
-        var expected = await DiagnosticService.GetDiagnosticsAsync(
-            WorkspaceId, null, null, "Warning", "CS0414", CancellationToken.None);
-        var expectedCount = expected.WorkspaceDiagnostics.Count + expected.CompilerDiagnostics.Count
-            + expected.AnalyzerDiagnostics.Count;
-        Assert.IsGreaterThan(0, expectedCount, "The sample must exercise a nonempty filtered result.");
+        var project = WorkspaceManager.GetCurrentSolution(WorkspaceId).Projects.Single(p => p.Name == "SampleLib");
+        var path = project.Documents.Single(document => document.Name == "DiagnosticsProbe.cs").FilePath;
+        var baselineJson = await AnalysisTools.GetProjectDiagnostics(
+            WorkspaceExecutionGate, DiagnosticService, WorkspaceId, projectName: project.Name, file: path,
+            severity: "Warning", summary: summary, ct: CancellationToken.None);
+        using var baseline = JsonDocument.Parse(baselineJson);
+        var expectedCount = diagnosticId == "Absent" ? 0 : summary
+            ? baseline.RootElement.GetProperty("diagnosticGroups").EnumerateArray()
+                .Single(group => group.GetProperty("id").GetString() == "CS0414").GetProperty("count").GetInt32()
+            : baseline.RootElement.GetProperty("compilerDiagnostics").EnumerateArray()
+                .Count(row => row.GetProperty("id").GetString() == "CS0414");
+        if (diagnosticId != "Absent")
+        {
+            Assert.IsGreaterThan(0, expectedCount, "The sample must exercise a nonempty filtered result.");
+        }
+        var offset = expectedCount > 0 ? expectedCount - 1 : 0;
         var json = await AnalysisTools.GetProjectDiagnostics(
-            WorkspaceExecutionGate, DiagnosticService, WorkspaceId,
-            severity: "Warning", diagnosticId: "CS0414", offset: expectedCount, limit: 1,
+            WorkspaceExecutionGate, DiagnosticService, WorkspaceId, projectName: project.Name, file: path,
+            severity: "Warning", diagnosticId: diagnosticId, offset: offset, limit: 1,
             summary: summary, ct: CancellationToken.None);
         using var document = JsonDocument.Parse(json);
-        Assert.AreEqual(expectedCount, document.RootElement.GetProperty("filteredDiagnostics").GetInt32());
-        if (!summary) Assert.AreEqual(0, document.RootElement.GetProperty("returnedDiagnostics").GetInt32());
+        var root = document.RootElement;
+        Assert.AreEqual(expectedCount, root.GetProperty("filteredDiagnostics").GetInt32());
+        foreach (var property in baseline.RootElement.EnumerateObject().Where(property =>
+            property.Name.StartsWith("total", StringComparison.Ordinal) ||
+            property.Name.EndsWith("Errors", StringComparison.Ordinal)))
+        {
+            Assert.AreEqual(property.Value.GetInt32(), root.GetProperty(property.Name).GetInt32(), property.Name);
+        }
+
+        var rows = summary ? root.GetProperty("diagnosticGroups") : root.GetProperty("compilerDiagnostics");
+        Assert.AreEqual(expectedCount > 0 ? 1 : 0, rows.GetArrayLength());
+        Assert.IsTrue(rows.EnumerateArray().All(row => row.GetProperty("id").GetString() == "CS0414"));
+        if (summary)
+        {
+            Assert.AreEqual(rows.GetArrayLength(), root.GetProperty("distinctDiagnosticIds").GetInt32());
+            if (expectedCount > 0) Assert.AreEqual(expectedCount, rows[0].GetProperty("count").GetInt32());
+        }
+        else
+        {
+            Assert.AreEqual(rows.GetArrayLength(), root.GetProperty("returnedDiagnostics").GetInt32());
+            Assert.IsFalse(root.GetProperty("hasMore").GetBoolean());
+            if (expectedCount > 0)
+            {
+                var pastEndJson = await AnalysisTools.GetProjectDiagnostics(
+                    WorkspaceExecutionGate, DiagnosticService, WorkspaceId, projectName: project.Name, file: path,
+                    severity: "Warning", diagnosticId: diagnosticId, offset: expectedCount, limit: 1,
+                    ct: CancellationToken.None);
+                using var pastEnd = JsonDocument.Parse(pastEndJson);
+                Assert.AreEqual(expectedCount, pastEnd.RootElement.GetProperty("filteredDiagnostics").GetInt32());
+                Assert.AreEqual(0, pastEnd.RootElement.GetProperty("returnedDiagnostics").GetInt32());
+            }
+        }
     }
 
     // Exercise the tool's wire projection with a deterministic Info-only service response.

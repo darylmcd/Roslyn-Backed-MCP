@@ -65,19 +65,15 @@ internal sealed class DiagnosticSeverityPolicy(IUnexpectedExceptionReporter? exc
         {
             raw.Add(diagnostic);
             if (!MatchesFileFilter(diagnostic, canonicalFileFilter)
-                || diagnostic.Severity == DiagnosticSeverity.Hidden
-                || (diagnosticIdFilter is not null
-                    && !string.Equals(
-                        diagnostic.Id,
-                        diagnosticIdFilter,
-                        StringComparison.OrdinalIgnoreCase)))
+                || diagnostic.Severity == DiagnosticSeverity.Hidden)
             {
                 continue;
             }
 
             var dto = SymbolMapper.ToDiagnosticDto(diagnostic);
             all.Add(dto);
-            if (minSeverity is null || diagnostic.Severity >= minSeverity.Value)
+            if (MatchesDiagnosticId(diagnostic.Id, diagnosticIdFilter)
+                && (minSeverity is null || diagnostic.Severity >= minSeverity.Value))
             {
                 filtered.Add(dto);
             }
@@ -85,6 +81,9 @@ internal sealed class DiagnosticSeverityPolicy(IUnexpectedExceptionReporter? exc
 
         return new DiagnosticProjection(raw, all, filtered);
     }
+
+    internal static bool MatchesDiagnosticId(string diagnosticId, string? filter) =>
+        filter is null || string.Equals(diagnosticId, filter, StringComparison.OrdinalIgnoreCase);
 
     internal static ReportDiagnostic GetEffectiveReportDiagnostic(
         DiagnosticDescriptor descriptor,

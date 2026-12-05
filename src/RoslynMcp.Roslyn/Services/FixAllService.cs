@@ -172,13 +172,13 @@ public sealed class FixAllService : IFixAllService
         // Determine target document and project
         var target = FixAllTargetResolver.Resolve(solution, targetRequest);
 
-        var projectAnalyzers = CollectProjectAnalyzersForDiagnosticId(solution, diagnosticId);
-        var analyzersForCollection = SelectAnalyzersForFixAllCollection(
-            diagnosticId, _analyzers.Value, projectAnalyzers);
-
+        var ideFeaturesAnalyzers = diagnosticId.StartsWith("IDE", StringComparison.OrdinalIgnoreCase)
+            ? _analyzers.Value.Where(analyzer =>
+                analyzer.SupportedDiagnostics.Any(descriptor => descriptor.Id == diagnosticId)).ToImmutableArray()
+            : [];
         var collectionContext = new FixAllDiagnosticCollectionContext(
             workspaceId, solution, diagnosticId, fixAllScope,
-            target.Document, target.Project, analyzersForCollection);
+            target.Document, target.Project, ideFeaturesAnalyzers);
         ImmutableDictionary<Document, ImmutableArray<Diagnostic>> diagnosticsMap;
         try
         {
@@ -391,28 +391,6 @@ public sealed class FixAllService : IFixAllService
     private static FixAllPreviewDto BuildUnverifiedPreview(string diagnosticId, string scope, string reason) =>
         new(PreviewToken: "", DiagnosticId: diagnosticId, Scope: scope, FixedCount: 0, Changes: [],
             GuidanceMessage: reason + " No verified FixAll preview is available; use code_fix_preview on individual occurrences.");
-
-    private static ImmutableArray<DiagnosticAnalyzer> CollectProjectAnalyzersForDiagnosticId(
-        Solution solution, string diagnosticId)
-    {
-        var set = new HashSet<DiagnosticAnalyzer>(ReferenceEqualityComparer.Instance);
-        foreach (var project in solution.Projects)
-        {
-            // unresolved-analyzer-reference-crash: WorkspaceManager.StripUnresolvedAnalyzerReferences
-            // removes UnresolvedAnalyzerReference entries at load time, so the previous FLAG-A
-            // filter here is no longer required.
-            foreach (var ar in project.AnalyzerReferences)
-            {
-                foreach (var a in ar.GetAnalyzers(project.Language))
-                {
-                    if (a.SupportedDiagnostics.Any(d => d.Id == diagnosticId))
-                        set.Add(a);
-                }
-            }
-        }
-
-        return [.. set];
-    }
 
     private ImmutableArray<DiagnosticAnalyzer> LoadAnalyzers() =>
         CSharpFeatureProviderLoader.Load<DiagnosticAnalyzer>(_logger, _exceptionReporter).Providers;
