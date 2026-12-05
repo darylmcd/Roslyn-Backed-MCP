@@ -1,6 +1,6 @@
 # workspace-fork-lease-test-timeout-ownership — Dispose fork lease after a timed-out test acquire
 
-**row:** `workspace-fork-lease-test-timeout-ownership` · **pri:** `Medium` · **size:** `S` · **deps:** `workspace-execution-gate-test-timeout-ownership`
+**row:** `workspace-fork-lease-test-timeout-ownership` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 

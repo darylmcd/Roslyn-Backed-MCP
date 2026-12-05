@@ -1,6 +1,6 @@
 # workspace-mrtr-wire-test-timeout-ownership — Settle timed-out MRTR wire test calls
 
-**row:** `workspace-mrtr-wire-test-timeout-ownership` · **pri:** `Medium` · **size:** `S` · **verified:** `3aaa8544c525c4aa67f29f0cf0b0997294dc432b` · **deps:** `workspace-load-restore-race-test-timeout-ownership`
+**row:** `workspace-mrtr-wire-test-timeout-ownership` · **pri:** `Medium` · **size:** `S` · **verified:** `3aaa8544c525c4aa67f29f0cf0b0997294dc432b`
 
 ## Anchors
 
