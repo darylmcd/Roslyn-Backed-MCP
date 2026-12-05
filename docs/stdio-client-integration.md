@@ -142,6 +142,23 @@ Tool-call completion and failure records carry an outcome and elapsed millisecon
 correlation identifier appears in public unexpected-error envelopes, so an operator can join a
 client-visible failure to local records without exposing exception messages or stack text.
 
+### Correlate one request
+
+Copy the `correlationId` from the unexpected-error payload. The JSON-RPC request `id` matches the
+response on the connection. The server's `correlationId` joins records in the local log.
+
+Get the host's active log path from `server_info.observability.logFile`. From that directory, pass
+the active file and any existing rotated segments for the same process. This example includes one
+rotated segment. Omit its filename if there is no rotated segment, or add the other segment
+filenames if present.
+
+```sh
+jq -cs --arg id 'example-request-id' 'map(select(.correlationId == $id)) | sort_by(.ts)[]' -- roslyn-mcp-1234.jsonl roslyn-mcp-1234.1.jsonl
+```
+
+Replace the example identifier and filenames with your own. The command emits one complete
+record per line for each match in the supplied files, ordered by its UTC timestamp.
+
 ### Event id catalog
 
 Every `eventId` is unique and owned by one catalog (`LogEvents` in `RoslynMcp.Core`); a drift test compares
@@ -193,8 +210,32 @@ call reports `cancelled` because the runner only sees its token fire.
 jq 'select(.eventName == "CommandGateCompleted" or .eventName == "WorkspaceLoadCompleted") | {event: .eventName, correlationId, fields}' roslyn-mcp-1234.jsonl
 ```
 
-Use `server_heartbeat` for a cheap connection-state probe and `server_info` for connection state,
-version, capabilities, and surface counts. Neither requires a loaded workspace.
+### Connection health
+
+Call `server_heartbeat` with no tool arguments. Use an unused request `id` on your connection.
+
+Send the following request after [legacy initialization](#initialize-capable-compatibility-era).
+
+```json
+{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"server_heartbeat","arguments":{}}}
+```
+
+For [modern `2026-07-28` requests](#modern-2026-07-28), include the protocol and your client metadata as shown below.
+
+```json
+{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"server_heartbeat","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"example-client","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+In either era, read `result.structuredContent.connection` as a JSON object.
+
+| Field | Meaning |
+|---|---|
+| `state` | `idle` means the host responded and no workspace is loaded. Call `workspace_load` when you need workspace-scoped tools. `ready` means at least one workspace is loaded. |
+| `loadedWorkspaceCount` | Number of loaded sessions. Use `workspace_list` to identify them. |
+| `stdioPid`, `serverStartedAt` | Process ID and UTC start timestamp. Compare both with a previous probe to identify the host instance. |
+
+Use `server_info` for the same connection block alongside the version, capabilities, and surface
+counts. Both probes work before a workspace has loaded.
 
 ## Parameter naming
 
