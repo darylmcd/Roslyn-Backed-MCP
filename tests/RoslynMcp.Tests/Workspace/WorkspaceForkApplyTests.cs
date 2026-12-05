@@ -6,6 +6,7 @@ using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -185,44 +186,132 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
     [DataRow(true)]
     public async Task WorkspaceForkApply_TestsDoNotBlockSourceWrite(bool explicitFilter)
     {
-        await using var workspace = await CreateIsolatedWorkspaceAsync();
-        var token = await StoreDogPreviewAsync(workspace.WorkspaceId, source =>
-            source.Replace("Woof", "ForkWoof", StringComparison.Ordinal));
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runner = new BlockingTestRunner(entered, release);
-        var validation = new WorkspaceValidationService(
-            CompileCheckService, DiagnosticService, new FixedDiscovery(), runner, WorkspaceManager);
-        await using var service = new WorkspaceForkApplyService(
-            WorkspaceManager, WorkspaceExecutionGate, PreviewStore, validation, runner, new DotnetCommandRunner(),
-            Helpers.ForkStorageFixtureBoundary.ValidateAsync, NullLogger<WorkspaceForkApplyService>.Instance, WorkspaceManager.RunWithRetainedForkSourceAsync, WorkspaceManager.TryReserveForkStorageDeletion);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var forkTask = ValidationBundleTools.WorkspaceForkApply(
-            service, workspace.WorkspaceId, token,
-            retention: "drop-always", runTests: true,
-            testFilter: explicitFilter ? "FullyQualifiedName=ForkProbe" : null,
-            ct: cancellation.Token);
+        using var cancellation = new CancellationTokenSource();
+        IsolatedWorkspaceScope? workspace = null;
+        WorkspaceForkApplyService? service = null;
+        Task<string>? forkTask = null;
         Task<bool>? writeTask = null;
-        try
-        {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(45));
-            writeTask = WorkspaceExecutionGate.RunWriteAsync(workspace.WorkspaceId, async ct =>
+        await FixtureCleanupScope.RunAsync(
+            async () =>
             {
-                await File.AppendAllTextAsync(workspace.GetPath("SampleLib", "Dog.cs"),
-                    "\n// source write during fork tests\n", ct);
-                return true;
-            }, cancellation.Token, applyStalenessPolicy: false);
-            Assert.IsTrue(await writeTask.WaitAsync(TimeSpan.FromSeconds(2)),
-                "Source writes must complete while fork tests are still blocked.");
-            Assert.IsFalse(forkTask.IsCompleted);
-        }
-        finally
-        {
-            release.TrySetResult();
-            await forkTask;
-            if (writeTask is not null)
-                await writeTask;
-        }
+                workspace = await CreateIsolatedWorkspaceAsync();
+                var token = await StoreForkProbePreviewAsync(workspace);
+                service = CreateBlockingForkApplyService(entered, release);
+                cancellation.CancelAfter(TimeSpan.FromSeconds(60));
+                forkTask = StartForkProbe(service, workspace, token, explicitFilter, cancellation.Token);
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
+                writeTask = WorkspaceExecutionGate.RunWriteAsync(workspace.WorkspaceId, async ct =>
+                {
+                    await File.AppendAllTextAsync(dogPath, "\n// source write during fork tests\n", ct);
+                    return true;
+                }, cancellation.Token, applyStalenessPolicy: false);
+                Assert.IsTrue(await writeTask.WaitAsync(TimeSpan.FromSeconds(2)),
+                    "Source writes must complete while fork tests are still blocked.");
+                Assert.IsFalse(forkTask.IsCompleted);
+            },
+            () => DrainForkAndWriterAsync(release, forkTask, writeTask),
+            () => service?.DisposeAsync() ?? ValueTask.CompletedTask,
+            () => workspace?.DisposeAsync() ?? ValueTask.CompletedTask);
+    }
+
+    [TestMethod]
+    public async Task WorkspaceForkApply_ForkFaultDrainsAdmittedSourceWriterBeforeCleanup()
+    {
+        var runnerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRunner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drainWasComplete = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerWasCompleteAtCleanupEntry = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primaryFailure = new InvalidOperationException("scenario failed");
+        var forkFailure = new InvalidOperationException("fork runner failed");
+        var writerFailure = new InvalidOperationException("admitted source writer failed");
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        IsolatedWorkspaceScope? workspace = null;
+        WorkspaceForkApplyService? service = null;
+        Task<string>? forkTask = null;
+        Task<bool>? writeTask = null;
+
+        var scope = FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                workspace = await CreateIsolatedWorkspaceAsync(cancellation.Token);
+                var token = await StoreForkProbePreviewAsync(workspace);
+                service = CreateBlockingForkApplyService(runnerEntered, releaseRunner);
+                forkTask = StartForkProbe(service, workspace, token, explicitFilter: true, cancellation.Token);
+                await runnerEntered.Task.WaitAsync(TimeSpan.FromSeconds(45), cancellation.Token);
+
+                var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
+                writeTask = WorkspaceExecutionGate.RunWriteAsync<bool>(workspace.WorkspaceId, async ct =>
+                {
+                    writerEntered.SetResult();
+                    await releaseWriter.Task.WaitAsync(ct);
+                    Assert.IsTrue(Directory.Exists(workspace.RootPath), "The admitted writer lost its source root.");
+                    Assert.IsTrue(File.Exists(dogPath), "The admitted writer lost its source file.");
+                    throw writerFailure;
+                }, cancellation.Token, applyStalenessPolicy: false);
+                await writerEntered.Task.WaitAsync(cancellation.Token);
+
+                releaseRunner.SetException(forkFailure);
+                var observedForkFailure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                    () => forkTask.WaitAsync(cancellation.Token));
+                Assert.AreSame(forkFailure, observedForkFailure);
+                Assert.IsFalse(writeTask.IsCompleted, "The source writer must still be held when the fork faults.");
+                throw primaryFailure;
+            },
+            () =>
+            {
+                var drain = DrainForkAndWriterAsync(releaseRunner, forkTask, writeTask);
+                drainWasComplete.SetResult(drain.IsCompleted);
+                return drain;
+            },
+            async () =>
+            {
+                writerWasCompleteAtCleanupEntry.SetResult(writeTask?.IsCompleted == true);
+                if (writeTask is { IsCompleted: false })
+                {
+                    // Rescue the baseline witness after recording early cleanup entry and before disposal.
+                    releaseWriter.TrySetResult();
+                    await writeTask;
+                }
+            },
+            () => service?.DisposeAsync() ?? ValueTask.CompletedTask,
+            () => workspace?.DisposeAsync() ?? ValueTask.CompletedTask);
+
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                if (await drainWasComplete.Task.WaitAsync(cancellation.Token))
+                    await writerWasCompleteAtCleanupEntry.Task.WaitAsync(cancellation.Token);
+            },
+            CleanupFailureCollector.FromAction(() => releaseRunner.TrySetResult()),
+            CleanupFailureCollector.FromAction(() => releaseWriter.TrySetResult()),
+            () => ObserveWitnessScopeAsync(scope));
+
+        var writerCompleteAtCleanupEntry = await writerWasCompleteAtCleanupEntry.Task;
+        Assert.IsFalse(await drainWasComplete.Task,
+            $"The paired drain completed with the writer held. Writer complete at cleanup entry: {writerCompleteAtCleanupEntry}. " +
+            $"After rescue, fork: {forkTask?.Status}, writer: {writeTask?.Status}, " +
+            $"source loaded: {workspace is not null && WorkspaceManager.ContainsWorkspace(workspace.WorkspaceId)}, " +
+            $"source root exists: {workspace is not null && Directory.Exists(workspace.RootPath)}.");
+        Assert.IsTrue(writerCompleteAtCleanupEntry, "Cleanup must start after the exact writer settles.");
+        Assert.IsNotNull(forkTask);
+        Assert.IsNotNull(writeTask);
+        Assert.IsTrue(forkTask.IsFaulted);
+        Assert.IsTrue(writeTask.IsFaulted);
+        Assert.AreSame(forkFailure, forkTask.Exception!.InnerException);
+        Assert.AreSame(writerFailure, writeTask.Exception!.InnerException);
+        Assert.IsNotNull(workspace);
+        Assert.IsFalse(WorkspaceManager.ContainsWorkspace(workspace.WorkspaceId), "Cleanup must close the source workspace.");
+        Assert.IsFalse(Directory.Exists(workspace.RootPath), "Cleanup must remove the source root.");
+        var failures = scope.Exception!.Flatten().InnerExceptions;
+        Assert.HasCount(3, failures);
+        Assert.IsTrue(failures.Any(failure => ReferenceEquals(failure, primaryFailure)), scope.Exception.ToString());
+        Assert.IsTrue(failures.Any(failure => ReferenceEquals(failure, forkFailure)), scope.Exception.ToString());
+        Assert.IsTrue(failures.Any(failure => ReferenceEquals(failure, writerFailure)), scope.Exception.ToString());
     }
 
     [TestMethod]
@@ -334,6 +423,47 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
 
         Assert.AreSame(expected, actual,
             "Only the service-owned timeout token may be reclassified as TimeoutException.");
+    }
+
+    private static Task<string> StoreForkProbePreviewAsync(IsolatedWorkspaceScope workspace) =>
+        StoreDogPreviewAsync(workspace.WorkspaceId, source =>
+            source.Replace("Woof", "ForkWoof", StringComparison.Ordinal));
+
+    private static WorkspaceForkApplyService CreateBlockingForkApplyService(
+        TaskCompletionSource entered, TaskCompletionSource release)
+    {
+        var runner = new BlockingTestRunner(entered, release);
+        var validation = new WorkspaceValidationService(
+            CompileCheckService, DiagnosticService, new FixedDiscovery(), runner, WorkspaceManager);
+        return new WorkspaceForkApplyService(
+            WorkspaceManager, WorkspaceExecutionGate, PreviewStore, validation, runner, new DotnetCommandRunner(),
+            ForkStorageFixtureBoundary.ValidateAsync, NullLogger<WorkspaceForkApplyService>.Instance,
+            WorkspaceManager.RunWithRetainedForkSourceAsync, WorkspaceManager.TryReserveForkStorageDeletion);
+    }
+
+    private static Task<string> StartForkProbe(
+        WorkspaceForkApplyService service,
+        IsolatedWorkspaceScope workspace,
+        string token,
+        bool explicitFilter,
+        CancellationToken ct) =>
+        ValidationBundleTools.WorkspaceForkApply(
+            service, workspace.WorkspaceId, token,
+            retention: "drop-always", runTests: true,
+            testFilter: explicitFilter ? "FullyQualifiedName=ForkProbe" : null,
+            ct: ct);
+
+    private static ValueTask DrainForkAndWriterAsync(
+        TaskCompletionSource release, Task? forkTask, Task? writeTask) =>
+        CleanupFailureCollector.RunAsync(
+            "Failed to settle the fork and source writer.",
+            CleanupFailureCollector.FromAction(() => release.TrySetResult()),
+            () => forkTask is null ? ValueTask.CompletedTask : new ValueTask(forkTask),
+            () => writeTask is null ? ValueTask.CompletedTask : new ValueTask(writeTask));
+
+    private static async ValueTask ObserveWitnessScopeAsync(Task scope)
+    {
+        await Assert.ThrowsExactlyAsync<AggregateException>(() => scope);
     }
 
     private static WorkspaceValidationService CreateValidationService() =>
