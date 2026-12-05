@@ -2,30 +2,15 @@
 # Provides container-based isolation for untrusted workspaces (MSBuild evaluation risk).
 
 # --- Build stage ---
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
-# Copy solution and project files first for layer caching
-COPY RoslynMcp.slnx Directory.Build.props Directory.Packages.props global.json ./
-COPY src/Directory.Build.props src/
-COPY src/RoslynMcp.Core/RoslynMcp.Core.csproj src/RoslynMcp.Core/
-COPY src/RoslynMcp.Roslyn/RoslynMcp.Roslyn.csproj src/RoslynMcp.Roslyn/
-COPY src/RoslynMcp.Host.Stdio/RoslynMcp.Host.Stdio.csproj src/RoslynMcp.Host.Stdio/
-COPY analyzers/ServerSurfaceCatalogAnalyzer/ServerSurfaceCatalogAnalyzer.csproj analyzers/ServerSurfaceCatalogAnalyzer/
-COPY tests/GitFixtureWorkerProbe/GitFixtureWorkerProbe.csproj tests/GitFixtureWorkerProbe/
-COPY tests/ProcessPipeWorkerProbe/ProcessPipeWorkerProbe.csproj tests/ProcessPipeWorkerProbe/
-COPY tests/RoslynMcp.ShardDiscoveryFixtures/RoslynMcp.ShardDiscoveryFixtures.csproj tests/RoslynMcp.ShardDiscoveryFixtures/
-COPY tests/RoslynMcp.Tests/RoslynMcp.Tests.csproj tests/RoslynMcp.Tests/
-
-RUN dotnet restore RoslynMcp.slnx
-
-# Build the restored solution from the complete source graph, then publish the host.
+COPY global.json Directory.Build.props Directory.Packages.props BannedSymbols.txt .editorconfig ./
 COPY src/ src/
 COPY analyzers/ analyzers/
-COPY tests/ tests/
-COPY BannedSymbols.txt ./
-RUN dotnet build RoslynMcp.slnx -c Release --no-restore
-RUN dotnet publish src/RoslynMcp.Host.Stdio -c Release -o /app --no-restore
+
+# Restore and build the production graph with the host publish properties.
+RUN dotnet publish src/RoslynMcp.Host.Stdio/RoslynMcp.Host.Stdio.csproj -c Release -o /app
 
 # --- Runtime stage ---
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS runtime

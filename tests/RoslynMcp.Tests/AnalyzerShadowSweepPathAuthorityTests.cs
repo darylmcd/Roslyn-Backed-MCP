@@ -14,7 +14,11 @@ public sealed class AnalyzerShadowSweepPathAuthorityTests
     [DataRow(true, true)]
     public void Sweep_DoesNotFollowSharedOrWorkspaceLink(bool sharedLink, bool symbolicLink)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Windows reparse-point coverage requires Windows.");
+            return;
+        }
 
         var root = Path.Combine(TestTempRoot.Current, "shadow-path-" + Guid.NewGuid().ToString("N"));
         var shared = Path.Combine(root, "shared");
