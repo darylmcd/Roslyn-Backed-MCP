@@ -25,7 +25,7 @@ public sealed class TypeConsumersServiceTests : SharedWorkspaceTestBase
     [TestMethod]
     public async Task FindTypeConsumers_IAnimal_RollsUpByFile_ClassifiesUsingInheritCtorLocal()
     {
-        var results = await TypeConsumersService.FindTypeConsumersAsync(
+        var (results, _) = await TypeConsumersService.FindTypeConsumersAsync(
             WorkspaceId, "SampleLib.IAnimal", limit: 100, CancellationToken.None);
 
         Assert.IsTrue(results.Count >= 3,
@@ -75,7 +75,7 @@ public sealed class TypeConsumersServiceTests : SharedWorkspaceTestBase
     public async Task FindTypeConsumers_ShortName_ResolvesUnambiguousType()
     {
         // Short-name fallback: "IAnimal" alone should resolve.
-        var results = await TypeConsumersService.FindTypeConsumersAsync(
+        var (results, _) = await TypeConsumersService.FindTypeConsumersAsync(
             WorkspaceId, "IAnimal", limit: 100, CancellationToken.None);
         Assert.IsTrue(results.Count >= 1, "Short name 'IAnimal' should resolve and return rollups.");
     }
@@ -89,11 +89,18 @@ public sealed class TypeConsumersServiceTests : SharedWorkspaceTestBase
     }
 
     [TestMethod]
-    public async Task FindTypeConsumers_LimitCapsResultCount()
+    public async Task FindTypeConsumers_LimitCapsResultsWithoutChangingTotalOrOrder()
     {
         var capped = await TypeConsumersService.FindTypeConsumersAsync(
             WorkspaceId, "SampleLib.IAnimal", limit: 1, CancellationToken.None);
-        Assert.AreEqual(1, capped.Count, "limit=1 must cap the result list to a single entry.");
+        var full = await TypeConsumersService.FindTypeConsumersAsync(
+            WorkspaceId, "SampleLib.IAnimal", limit: 100, CancellationToken.None);
+
+        Assert.AreEqual(1, capped.Items.Count, "limit=1 must cap the result list to a single entry.");
+        Assert.IsGreaterThan(1, full.Items.Count, "The fixture must have more than one matching file.");
+        Assert.AreEqual(full.Items.Count, full.TotalCount);
+        Assert.AreEqual(full.TotalCount, capped.TotalCount);
+        Assert.AreEqual(full.Items[0].FilePath, capped.Items[0].FilePath);
     }
 
     [TestMethod]
@@ -101,7 +108,7 @@ public sealed class TypeConsumersServiceTests : SharedWorkspaceTestBase
     {
         // Hierarchy/Rectangle.cs and Hierarchy/Circle.cs both inherit Shape — their rollups
         // must include `inherit`.
-        var results = await TypeConsumersService.FindTypeConsumersAsync(
+        var (results, _) = await TypeConsumersService.FindTypeConsumersAsync(
             WorkspaceId, "SampleLib.Hierarchy.Shape", limit: 100, CancellationToken.None);
 
         var rectangle = results.FirstOrDefault(r => r.FilePath.EndsWith("Rectangle.cs", StringComparison.OrdinalIgnoreCase));
@@ -116,7 +123,7 @@ public sealed class TypeConsumersServiceTests : SharedWorkspaceTestBase
         // find-consumers-static-class-classification: SampleApp/Program.cs calls
         // AnimalFormatter.Format(...) and AnimalFormatter.FormatAll(...) using explicit
         // static-class syntax. The rollup for Program.cs must include "invocation", not "other".
-        var results = await TypeConsumersService.FindTypeConsumersAsync(
+        var (results, _) = await TypeConsumersService.FindTypeConsumersAsync(
             WorkspaceId, "SampleLib.AnimalFormatter", limit: 100, CancellationToken.None);
 
         Assert.IsTrue(results.Count >= 1,

@@ -712,8 +712,10 @@ public static class SymbolTools
     {
         return gate.RunReadAsync(workspaceId, async c =>
         {
-            var results = await typeConsumersService.FindTypeConsumersAsync(workspaceId, typeName, limit, c);
-            return JsonSerializer.Serialize(new { count = results.Count, items = results }, JsonDefaults.Indented);
+            var (items, totalCount) = await typeConsumersService.FindTypeConsumersAsync(workspaceId, typeName, limit, c);
+            return JsonSerializer.Serialize(
+                new { count = items.Count, items, totalCount, hasMore = items.Count < totalCount },
+                JsonDefaults.Indented);
         }, ct);
     }
 
