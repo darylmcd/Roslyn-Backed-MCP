@@ -172,13 +172,13 @@ public sealed class FixAllService : IFixAllService
         // Determine target document and project
         var target = FixAllTargetResolver.Resolve(solution, targetRequest);
 
-        var projectAnalyzers = CollectProjectAnalyzersForDiagnosticId(solution, diagnosticId);
-        var analyzersForCollection = SelectAnalyzersForFixAllCollection(
-            diagnosticId, _analyzers.Value, projectAnalyzers);
-
+        var ideFeaturesAnalyzers = diagnosticId.StartsWith("IDE", StringComparison.OrdinalIgnoreCase)
+            ? _analyzers.Value.Where(analyzer =>
+                analyzer.SupportedDiagnostics.Any(descriptor => descriptor.Id == diagnosticId)).ToImmutableArray()
+            : [];
         var collectionContext = new FixAllDiagnosticCollectionContext(
             workspaceId, solution, diagnosticId, fixAllScope,
-            target.Document, target.Project, analyzersForCollection);
+            target.Document, target.Project, ideFeaturesAnalyzers);
         ImmutableDictionary<Document, ImmutableArray<Diagnostic>> diagnosticsMap;
         try
         {
@@ -274,6 +274,13 @@ public sealed class FixAllService : IFixAllService
         }
 
         var newSolution = applyOp.ChangedSolution;
+        // These edits do not appear in the preview diff and would be dropped during rebase.
+        if (HasAnalyzerInputChanges(solution, newSolution, ct))
+        {
+            return BuildUnverifiedPreview(diagnosticId, scope,
+                "The provider changed analyzer references, additional files, or analyzer configuration.");
+        }
+
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         if (changes.Count == 0)
         {
@@ -317,6 +324,46 @@ public sealed class FixAllService : IFixAllService
                 ? $"Fixed {fixedCount} of {totalDiagCount} occurrence(s) of '{diagnosticId}'; {remainingCount} remain. " +
                   "Use code_fix_preview on remaining occurrences to inspect other actions."
                 : null);
+    }
+
+    private static bool HasAnalyzerInputChanges(
+        Solution original, Solution candidate, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!original.AnalyzerReferences.SequenceEqual(candidate.AnalyzerReferences, ReferenceEqualityComparer.Instance))
+        {
+            return true;
+        }
+
+        var changes = candidate.GetChanges(original);
+        foreach (var project in changes.GetAddedProjects().Concat(changes.GetRemovedProjects()))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (project.AnalyzerReferences.Count != 0 ||
+                project.AdditionalDocuments.Any() ||
+                project.AnalyzerConfigDocuments.Any())
+            {
+                return true;
+            }
+        }
+
+        foreach (var change in changes.GetProjectChanges())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!change.OldProject.AnalyzerReferences.SequenceEqual(
+                    change.NewProject.AnalyzerReferences, ReferenceEqualityComparer.Instance) ||
+                change.GetAddedAdditionalDocuments().Any() ||
+                change.GetChangedAdditionalDocuments().Any() ||
+                change.GetRemovedAdditionalDocuments().Any() ||
+                change.GetAddedAnalyzerConfigDocuments().Any() ||
+                change.GetChangedAnalyzerConfigDocuments().Any() ||
+                change.GetRemovedAnalyzerConfigDocuments().Any())
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal readonly record struct FixAllRegistration(bool HasAction, string? EquivalenceKey);
@@ -391,28 +438,6 @@ public sealed class FixAllService : IFixAllService
     private static FixAllPreviewDto BuildUnverifiedPreview(string diagnosticId, string scope, string reason) =>
         new(PreviewToken: "", DiagnosticId: diagnosticId, Scope: scope, FixedCount: 0, Changes: [],
             GuidanceMessage: reason + " No verified FixAll preview is available; use code_fix_preview on individual occurrences.");
-
-    private static ImmutableArray<DiagnosticAnalyzer> CollectProjectAnalyzersForDiagnosticId(
-        Solution solution, string diagnosticId)
-    {
-        var set = new HashSet<DiagnosticAnalyzer>(ReferenceEqualityComparer.Instance);
-        foreach (var project in solution.Projects)
-        {
-            // unresolved-analyzer-reference-crash: WorkspaceManager.StripUnresolvedAnalyzerReferences
-            // removes UnresolvedAnalyzerReference entries at load time, so the previous FLAG-A
-            // filter here is no longer required.
-            foreach (var ar in project.AnalyzerReferences)
-            {
-                foreach (var a in ar.GetAnalyzers(project.Language))
-                {
-                    if (a.SupportedDiagnostics.Any(d => d.Id == diagnosticId))
-                        set.Add(a);
-                }
-            }
-        }
-
-        return [.. set];
-    }
 
     private ImmutableArray<DiagnosticAnalyzer> LoadAnalyzers() =>
         CSharpFeatureProviderLoader.Load<DiagnosticAnalyzer>(_logger, _exceptionReporter).Providers;
