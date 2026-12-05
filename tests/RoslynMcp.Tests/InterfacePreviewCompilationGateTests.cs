@@ -22,6 +22,31 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
     public static void ClassCleanup() => DisposeServices();
 
     [TestMethod]
+    public async Task Standalone_Projection_With_Enclosing_Type_Constraint_Refuses_Before_Preview()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source = "namespace SampleLib; public class RefService<T> { public void Use<TItem>() where TItem : T { } public int Read() => 1; }";
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", source,
+            "RefConsumer.cs", "namespace Consumer; public class RefConsumer { }");
+        var baseline = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var version = WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId);
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            PreviewInterfaceRouteAsync("standalone", workspace.WorkspaceId, sourcePath, "RefService",
+                new CompositePreviewStore(), memberNames: ["Use"]));
+
+        StringAssert.Contains(error.Message, "The generated interface introduces compiler errors");
+        StringAssert.Contains(error.Message, "SampleLib");
+        StringAssert.Contains(error.Message, "CS0246");
+        StringAssert.Contains(error.Message, "select members that can be declared in an interface in the source project");
+        Assert.HasCount(0, ((TrackingPreviewStore)PreviewStore).GetRedeemableTokens(workspace.WorkspaceId));
+        Assert.AreSame(baseline, WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+        Assert.AreEqual(version, WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId));
+        Assert.AreEqual(source, await File.ReadAllTextAsync(sourcePath));
+        Assert.IsFalse(File.Exists(workspace.GetPath("SampleLib", "IRefService.cs")));
+    }
+
+    [TestMethod]
     [DataRow("cross-project")]
     [DataRow("dependency-inversion")]
     [DataRow("extract-and-wire")]
@@ -267,7 +292,9 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
     }
 
     [TestMethod]
-    public async Task Preexisting_Unrelated_Compiler_Error_Does_Not_Block_Preview()
+    [DataRow("cross-project", "Contracts")]
+    [DataRow("standalone", "SampleLib")]
+    public async Task Preexisting_Unrelated_Compiler_Error_Does_Not_Block_Preview(string route, string interfaceProject)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", PlainSource,
@@ -283,11 +310,12 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
         Assert.IsTrue((await baseline.Projects.Single(project => project.Name == "SampleLib").GetCompilationAsync())!
             .GetDiagnostics().Any(diagnostic => diagnostic.Id == "CS0246"));
 
-        var preview = await PreviewInterfaceRouteAsync("cross-project", workspace.WorkspaceId,
+        var preview = await PreviewInterfaceRouteAsync(route, workspace.WorkspaceId,
             sourcePath, "RefService", new CompositePreviewStore());
-        var pending = PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
-        Assert.IsNotNull(pending.Projects.Single(project => project.Name == "Contracts")
-            .Documents.Single(document => document.Name == "IRefService.cs"));
+        var entry = PreviewStore.Retrieve(preview.PreviewToken);
+        Assert.IsNotNull(entry);
+        var project = entry.Value.ModifiedSolution.Projects.Single(project => project.Name == interfaceProject);
+        Assert.IsTrue(project.Documents.Any(document => document.Name == "IRefService.cs"));
     }
 
     private static string AddLinkedSourceProject(IsolatedWorkspaceScope workspace, string projectName,
