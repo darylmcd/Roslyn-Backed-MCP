@@ -1,6 +1,6 @@
 # timeout-error-names-fired-timer — Timeout envelopes tell the caller to raise a timer that did not fire
 
-**row:** `timeout-error-names-fired-timer` · **pri:** `Medium` · **size:** `L` · **deps:** `timeout-command-restore-timer-identity`
+**row:** `timeout-error-names-fired-timer` · **pri:** `Defer` · **size:** `L` · **deps:** `timeout-command-restore-timer-identity`
 
 ## Anchors
 
@@ -45,3 +45,5 @@
 ## Notes
 
 2026-10-15 live witness: Roslyn MCP test_run of change-signature/catalog related classes returned category Timeout, heldMs120050, with generic build/test/request-knob text and no result counts. Bounded12-case runtime probes succeeded before this broader call. Keep using MCP for bounded probes; the mandatory full unsharded just ci owns complete suite proof. No timeout increase or passing broad-call claim.
+
+5.x screen at 44c41b5e: completing timeout-command-restore-timer-identity requires a stable published message migration. This dependent wire-verification row reopens with that dependency at the next operator-approved major. Retain request-deadline and generic fallback controls plus Timeout, isError and TimeoutException identity in both supported eras.

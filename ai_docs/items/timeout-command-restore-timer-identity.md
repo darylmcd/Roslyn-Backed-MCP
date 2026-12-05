@@ -1,6 +1,6 @@
 # timeout-command-restore-timer-identity — Identify command and restore timers
 
-**row:** `timeout-command-restore-timer-identity` · **pri:** `Medium` · **size:** `L`
+**row:** `timeout-command-restore-timer-identity` · **pri:** `Defer` · **size:** `L`
 
 ## Anchors
 
@@ -27,3 +27,9 @@
 ## Context
 
 - Depends on the typed wire contract from `timeout-request-timer-envelope`. This is a tracked remainder, not yet selected for code; split further into independently correct slices before implementation because its production anchors span more than four files. Check `ForkAdmissionMaterial.cs:190-211` and `ForkAdmissionTask.cs:62` during that split.
+
+## Notes
+
+5.x screen at 44c41b5e: ToolErrorHandler.cs:126–131 publishes generic safe advice for untyped command timeouts. TestRunnerService.cs:194–228 publishes a safe test_run timeout Summary. Completing the row replaces generic error advice for stable build and vulnerability scan routes and adds the timer knob to the stable test result summary. Rule 1 does not allow a published message change and Rule 2 does not apply to these paths. Reopen at the next operator-approved major with ADR, migration note, and both raw wire eras including the dependent timeout-error-names-fired-timer row.
+
+Source-only release screening, no new wire witness: the current untyped handler says "The operation timed out." The typed branch names the timer, budget and knob. The current stable test result instead says to "raise the configured test timeout" without a knob. Compare both wire shapes and their published text at next-major qualification.
