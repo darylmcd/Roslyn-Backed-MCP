@@ -9,6 +9,10 @@ internal static class InterfacePreviewCompilationGate
     /// <summary>Remedy for routes that generate the interface into another project.</summary>
     public const string ReceivingProjectRemedy = "Resolve the signature or choose a compatible receiving project before previewing again.";
 
+    /// <summary>Remedy for a same-project projection without retyped usages, a same-named type, or linked edits.</summary>
+    private const string ProjectionRemedy =
+        "Resolve the reported compiler errors or select members that can be declared in an interface in the source project before previewing again.";
+
     /// <summary>Remedy for the same-project route when <c>replaceUsages</c> retyped a consumer into an error.</summary>
     public const string ReplaceUsagesRemedy =
         "Preview with replaceUsages=false, or include the members those usages call in memberNames, before previewing again.";
@@ -28,7 +32,7 @@ internal static class InterfacePreviewCompilationGate
     public const string LinkedCopyRemedy = "Resolve the reported errors in every project that compiles an edited file (a file linked into several projects is edited in each), before previewing again.";
 
     /// <summary>
-    /// The remedy for a same-project refusal: it names every cause that applies to this request, and only those.
+    /// The remedy for a same-project refusal covers the ordinary projection or the additional causes that apply to this request.
     /// <paramref name="linkedCopyChanged"/> is set when the edit reached a project other than the source's by copying an edited
     /// file to its linked copies; that project can fail on its own, whatever the other causes are.
     /// </summary>
@@ -37,7 +41,7 @@ internal static class InterfacePreviewCompilationGate
         if (!linkedCopyChanged)
         {
             if (!sameNamedType && !replaceUsages)
-                throw InvalidOperationErrors.Internal("A same-project interface refusal needs at least one possible cause.");
+                return ProjectionRemedy;
             return !sameNamedType ? ReplaceUsagesRemedy : replaceUsages ? SiblingReplaceUsagesRemedy : SiblingRemedy;
         }
 

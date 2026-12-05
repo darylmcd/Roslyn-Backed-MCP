@@ -139,17 +139,12 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
                 InterfaceLinkedDocumentReconciler.StandaloneRemedy, ct).ConfigureAwait(false);
             var linkedCopyChanged = newSolution.GetChanges(beforeReconcile).GetProjectChanges().Any();
 
-            // Retyping usages can break a consumer (a member the interface lacks, generic variance, an override), re-pinning
-            // edits documents the caller did not name, and a linked copy of an edited file compiles in another project (the
-            // type may be internal there): refuse any of them rather than publish a token whose apply does not compile.
-            // The remedy names exactly the causes that applied to this request.
+            // Adding the interface can introduce compiler errors, as can retyping usages, re-pinning references, or
+            // editing a linked copy. Check the complete preview before publishing a token.
             var sameNamedType = sameNamed.Count > 0 || repin.Repinned;
-            if (replaceUsages || sameNamedType || linkedCopyChanged)
-            {
-                await InterfacePreviewCompilationGate.ValidateAsync(
-                    solution, newSolution,
-                    InterfacePreviewCompilationGate.RemedyFor(sameNamedType, replaceUsages, linkedCopyChanged), ct).ConfigureAwait(false);
-            }
+            await InterfacePreviewCompilationGate.ValidateAsync(
+                solution, newSolution,
+                InterfacePreviewCompilationGate.RemedyFor(sameNamedType, replaceUsages, linkedCopyChanged), ct).ConfigureAwait(false);
         }
         else
         {
