@@ -188,8 +188,7 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
     [DataRow(false)]
     public async Task ValidationAsyncWaitTimeout_SettlesToolAndStartedWriter(bool expiresAtEntry)
     {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var path = await PrepareBudgetWorkspaceAsync(workspace);
+        var workspace = CreateIsolatedWorkspaceCopy();
         using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var clock = new FakeTimeProvider();
         var validationReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -197,53 +196,55 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         var releaseValidation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var owners = new List<Task>();
-        try
-        {
-            var waits = 0;
-            await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunValidationBudgetScenarioAsync(
-                workspace, path, gitScope: false, mutation: "unchanged",
-                async (task, duration) =>
-                {
-                    var isEntryWait = waits++ == 0;
-                    if (isEntryWait && !expiresAtEntry)
-                    {
-                        await task.WaitAsync(duration);
-                        return;
-                    }
-
-                    var wait = task.WaitAsync(duration, clock);
-                    await (isEntryWait ? validationReached.Task : writerReached.Task).WaitAsync(guard.Token);
-                    Assert.IsFalse(wait.IsCompleted);
-                    clock.Advance(duration);
-                    try { await wait; }
-                    finally { releaseWriter.TrySetResult(); }
-                },
-                owners.Add,
-                async ct =>
-                {
-                    validationReached.SetResult();
-                    await releaseValidation.Task.WaitAsync(ct);
-                },
-                async ct =>
-                {
-                    writerReached.SetResult();
-                    await releaseWriter.Task.WaitAsync(ct);
-                },
-                signalEntry: !expiresAtEntry));
-
-            Assert.HasCount(expiresAtEntry ? 1 : 2, owners);
-            Assert.IsTrue(owners.All(task => task.IsCompleted), "A workspace operation survived the validation watchdog.");
-        }
-        finally
-        {
-            releaseWriter.TrySetResult();
-            releaseValidation.TrySetResult();
-            foreach (var task in owners)
+        await FixtureCleanupScope.RunAsync(
+            async () =>
             {
-                try { await task; }
-                catch (OperationCanceledException) when (task.IsCanceled) { }
-            }
-        }
+                var path = await PrepareBudgetWorkspaceAsync(workspace);
+                var waits = 0;
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunValidationBudgetScenarioAsync(
+                    workspace, path, gitScope: false, mutation: "unchanged",
+                    async (task, duration) =>
+                    {
+                        var isEntryWait = waits++ == 0;
+                        if (isEntryWait && !expiresAtEntry)
+                        {
+                            await task.WaitAsync(duration);
+                            return;
+                        }
+
+                        var wait = task.WaitAsync(duration, clock);
+                        await (isEntryWait ? validationReached.Task : writerReached.Task).WaitAsync(guard.Token);
+                        Assert.IsFalse(wait.IsCompleted);
+                        clock.Advance(duration);
+                        try { await wait; }
+                        finally { releaseWriter.TrySetResult(); }
+                    },
+                    owners.Add,
+                    async ct =>
+                    {
+                        validationReached.SetResult();
+                        await releaseValidation.Task.WaitAsync(ct);
+                    },
+                    async ct =>
+                    {
+                        writerReached.SetResult();
+                        await releaseWriter.Task.WaitAsync(ct);
+                    },
+                    signalEntry: !expiresAtEntry));
+
+                Assert.HasCount(expiresAtEntry ? 1 : 2, owners);
+                Assert.IsTrue(owners.All(task => task.IsCompleted), "A workspace operation survived the validation watchdog.");
+            },
+            CleanupFailureCollector.FromAction(() => releaseWriter.TrySetResult()),
+            CleanupFailureCollector.FromAction(() => releaseValidation.TrySetResult()),
+            () => CleanupFailureCollector.RunAsync(
+                "Failed to join the validation watchdog probes.",
+                owners.Select<Task, Func<ValueTask>>(task => async () =>
+                {
+                    try { await task; }
+                    catch (OperationCanceledException) when (task.IsCanceled) { }
+                }).ToArray()),
+            workspace.DisposeAsync);
     }
 
     private static async Task<string> PrepareBudgetWorkspaceAsync(IsolatedWorkspaceScope workspace)
@@ -268,7 +269,7 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         bool signalEntry = true)
     {
         var clock = new FakeTimeProvider();
-        await using var gate = new WorkspaceExecutionGate(
+        var gate = new WorkspaceExecutionGate(
             new ExecutionGateOptions { RequestTimeout = TimeSpan.FromSeconds(5) }, WorkspaceManager, clock);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -279,7 +280,6 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
             await release.Task.WaitAsync(ct);
             return PassingTests();
         });
-        var service = CreateService(Compile(), runner);
         using var owner = new CancellationTokenSource();
         Task<string>? validation = null;
         Task<bool>? writeTask = null;
@@ -290,6 +290,7 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
             {
                 try
                 {
+                    var service = CreateService(Compile(), runner);
                     validation = gitScope
                         ? ValidationBundleTools.ValidateRecentGitChanges(gate, service, workspace.WorkspaceId, runTests: true, ct: owner.Token)
                         : ValidationBundleTools.ValidateWorkspace(gate, service, workspace.WorkspaceId, [path], runTests: true, ct: owner.Token);
@@ -326,7 +327,8 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
             async () => await owner.CancelAsync(),
             CleanupFailureCollector.FromAction(() => release.TrySetResult()),
             () => JoinAsync(validation),
-            () => JoinAsync(writeTask));
+            () => JoinAsync(writeTask),
+            gate.DisposeAsync);
         return json!;
 
         async ValueTask JoinAsync(Task? task)

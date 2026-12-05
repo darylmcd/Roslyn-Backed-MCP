@@ -58,7 +58,9 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         using var watcher = new ScriptedWatcher();
         var loader = new CompletedLoadGate();
         var manager = CreateManager(watcher, cap: 1, loader: loader);
-        await RunShutdownScenarioAsync(manager, watcher, loader, (task, budget) => task.WaitAsync(budget));
+        await FixtureCleanupScope.RunAsync(
+            () => RunShutdownScenarioAsync(manager, watcher, loader, (task, budget) => task.WaitAsync(budget)),
+            manager.DisposeAsync);
     }
 
     [TestMethod]
@@ -66,22 +68,20 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
     {
         using var watcher = new ScriptedWatcher();
         var loader = new CompletedLoadGate(signalEntry: false);
-        await using var manager = CreateManager(watcher, cap: 1, loader: loader);
+        var manager = CreateManager(watcher, cap: 1, loader: loader);
         Task? owner = null;
-        try
-        {
-            await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunShutdownScenarioAsync(
-                manager, watcher, loader,
-                (task, budget) => ExpireAfterEntryAsync(task, loader.LoadReached.Task, budget),
-                task => owner = task));
-            Assert.IsTrue(owner!.IsCompleted, "The omitted shutdown setup witness left a load alive.");
-        }
-        finally
-        {
-            loader.Release.TrySetResult();
-            await manager.DisposeAsync();
-            await ObserveLoadAsync(owner, new CancellationToken(canceled: true));
-        }
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunShutdownScenarioAsync(
+                    manager, watcher, loader,
+                    (task, budget) => ExpireAfterEntryAsync(task, loader.LoadReached.Task, budget),
+                    task => owner = task));
+                Assert.IsTrue(owner!.IsCompleted, "The omitted shutdown setup witness left a load alive.");
+            },
+            CleanupFailureCollector.FromAction(() => loader.Release.TrySetResult()),
+            () => JoinRegistrationTaskAsync(owner, allowCancellation: true),
+            manager.DisposeAsync);
     }
 
     private static async Task RunShutdownScenarioAsync(
@@ -105,70 +105,68 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
                 Assert.AreEqual(0, watcher.WatchedIds.Count);
                 Assert.AreEqual(0, manager.ListWorkspaces().Count);
             },
-            () => loader.Release.TrySetResult(),
-            manager.DisposeAsync);
+            () => loader.Release.TrySetResult());
     }
 
     [TestMethod]
     public async Task LoadAsync_CloseCannotOvertakeWatcherRegistration()
     {
         using var watcher = new ScriptedWatcher { PauseWatch = true };
-        using var manager = CreateManager(watcher, cap: 1);
-        await RunWatcherScenarioAsync(manager, watcher, (task, budget) => task.WaitAsync(budget));
+        var manager = CreateManager(watcher, cap: 1);
+        await FixtureCleanupScope.RunAsync(
+            () => RunWatcherScenarioAsync(manager, watcher, (task, budget) => task.WaitAsync(budget)),
+            manager.DisposeAsync);
     }
 
     [TestMethod]
     public async Task RegistrationWatcherSetupTimeout_SettlesStartedLoad()
     {
         using var watcher = new ScriptedWatcher { PauseWatch = true, SignalWatchEntry = false };
-        await using var manager = CreateManager(watcher, cap: 1);
+        var manager = CreateManager(watcher, cap: 1);
         Task? owner = null;
-        try
-        {
-            await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunWatcherScenarioAsync(
-                manager, watcher, (task, budget) => ExpireAfterEntryAsync(task, watcher.WatchReached.Task, budget),
-                task => owner = task));
-            Assert.IsTrue(owner!.IsCompleted, "The watcher setup timeout left a load alive.");
-        }
-        finally
-        {
-            watcher.ReleaseWatch.TrySetResult();
-            await manager.DisposeAsync();
-            await ObserveLoadAsync(owner, new CancellationToken(canceled: true));
-        }
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunWatcherScenarioAsync(
+                    manager, watcher, (task, budget) => ExpireAfterEntryAsync(task, watcher.WatchReached.Task, budget),
+                    task => owner = task));
+                Assert.IsTrue(owner!.IsCompleted, "The watcher setup timeout left a load alive.");
+            },
+            CleanupFailureCollector.FromAction(() => watcher.ReleaseWatch.TrySetResult()),
+            () => JoinRegistrationTaskAsync(owner, allowCancellation: true),
+            manager.DisposeAsync);
     }
 
     [TestMethod]
     public async Task RegistrationWatcherCloseFailure_SettlesLoadAndClose()
     {
         using var watcher = new ScriptedWatcher { PauseWatch = true, PauseUnwatch = true };
-        await using var manager = CreateManager(watcher, cap: 1);
+        var manager = CreateManager(watcher, cap: 1);
         using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var owners = new List<Task>();
         var failure = new InvalidOperationException("Witness failed after close was started.");
         var waits = 0;
-        try
-        {
-            var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => RunWatcherScenarioAsync(
-                manager, watcher,
-                async (task, budget) =>
-                {
-                    await task.WaitAsync(budget);
-                    if (++waits < 2) return;
-                    Assert.IsFalse(owners[1].IsCompleted);
-                    throw failure;
-                }, owners.Add));
-            Assert.AreSame(failure, thrown);
-            Assert.HasCount(2, owners);
-            await watcher.UnwatchReached.Task.WaitAsync(guard.Token);
-            Assert.IsTrue(owners.All(task => task.IsCompleted), "The watcher failure left close or load alive.");
-        }
-        finally
-        {
-            watcher.ReleaseWatch.TrySetResult();
-            watcher.ReleaseUnwatch.TrySetResult();
-            foreach (var task in owners) await ObserveLoadAsync(task, new CancellationToken(canceled: true));
-        }
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => RunWatcherScenarioAsync(
+                    manager, watcher,
+                    async (task, budget) =>
+                    {
+                        await task.WaitAsync(budget);
+                        if (++waits < 2) return;
+                        Assert.IsFalse(owners[1].IsCompleted);
+                        throw failure;
+                    }, owners.Add));
+                Assert.AreSame(failure, thrown);
+                Assert.HasCount(2, owners);
+                await watcher.UnwatchReached.Task.WaitAsync(guard.Token);
+                Assert.IsTrue(owners.All(task => task.IsCompleted), "The watcher failure left close or load alive.");
+            },
+            CleanupFailureCollector.FromAction(() => watcher.ReleaseWatch.TrySetResult()),
+            CleanupFailureCollector.FromAction(() => watcher.ReleaseUnwatch.TrySetResult()),
+            () => JoinRegistrationTasksAsync(owners, allowCancellation: true),
+            manager.DisposeAsync);
     }
 
     private static async Task RunWatcherScenarioAsync(
@@ -182,7 +180,6 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
                 own(load);
                 onStart?.Invoke(load);
                 await wait(watcher.WatchEntered.Task, TimeSpan.FromSeconds(120));
-
 
                 var workspaceId = watcher.WatchedIds.Single();
                 var closeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -216,9 +213,11 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
     public async Task LoadAsync_TwoLoadsReadyToPublish_ReturnOneSession()
     {
         using var watcher = new ScriptedWatcher();
-        using var manager = CreateManager(watcher, cap: 2);
+        var manager = CreateManager(watcher, cap: 2);
         using var ready = new Barrier(2);
-        await RunPublicationScenarioAsync(manager, watcher, ready, (task, budget) => task.WaitAsync(budget));
+        await FixtureCleanupScope.RunAsync(
+            () => RunPublicationScenarioAsync(manager, watcher, ready, (task, budget) => task.WaitAsync(budget)),
+            manager.DisposeAsync);
     }
 
     [TestMethod]
@@ -239,25 +238,23 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
             }
         });
         foreach (var release in loader.Release) release.SetResult();
-        await using var manager = CreateManager(watcher, cap: 2, loader: loader);
+        var manager = CreateManager(watcher, cap: 2, loader: loader);
         var owners = new List<Task>();
-        try
-        {
-            await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunPublicationScenarioAsync(
-                manager, watcher, ready,
-                (task, budget) => ExpireAfterEntryAsync(
-                    task, Task.WhenAll(firstPublication.Task, secondReached.Task), budget),
-                owners.Add, () => firstPublication.TrySetResult(), safety.Token));
-            Assert.HasCount(2, owners);
-            Assert.IsTrue(owners.All(task => task.IsCompleted), "A load survived the publication watchdog.");
-        }
-        finally
-        {
-            await safety.CancelAsync();
-            releaseSecond.TrySetResult();
-            await manager.DisposeAsync();
-            foreach (var task in owners) await ObserveLoadAsync(task, new CancellationToken(canceled: true));
-        }
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunPublicationScenarioAsync(
+                    manager, watcher, ready,
+                    (task, budget) => ExpireAfterEntryAsync(
+                        task, Task.WhenAll(firstPublication.Task, secondReached.Task), budget),
+                    owners.Add, () => firstPublication.TrySetResult(), safety.Token));
+                Assert.HasCount(2, owners);
+                Assert.IsTrue(owners.All(task => task.IsCompleted), "A load survived the publication watchdog.");
+            },
+            async () => await safety.CancelAsync(),
+            CleanupFailureCollector.FromAction(() => releaseSecond.TrySetResult()),
+            () => JoinRegistrationTasksAsync(owners, allowCancellation: true),
+            manager.DisposeAsync);
     }
 
     private static async Task RunPublicationScenarioAsync(
@@ -411,26 +408,31 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         using var watcher = new ScriptedWatcher();
         var logger = new ListLogger<WorkspaceManager>();
         var loader = new GatedLoader();
-        using var manager = CreateManager(watcher, cap: 2, logger, loader);
+        var manager = CreateManager(watcher, cap: 2, logger, loader);
 
-        var (statusA, statusB) = await RunRegistrationRaceAsync(
-            loader,
-            ct => manager.LoadAsync(_sampleSolutionPath, ct),
-            (task, timeout) => task.WaitAsync(timeout));
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                var (statusA, statusB) = await RunRegistrationRaceAsync(
+                    loader,
+                    ct => manager.LoadAsync(_sampleSolutionPath, ct),
+                    (task, timeout) => task.WaitAsync(timeout));
 
-        Assert.AreEqual(statusA.WorkspaceId, statusB.WorkspaceId, "The loser must return the winner's status.");
-        Assert.AreEqual(1, manager.ListWorkspaces().Count);
-        var log = logger.Entries.Single(e => e.Level == LogLevel.Error && e.Exception is AggregateException);
-        StringAssert.Contains(log.Message, "race-losing workspace");
-        Assert.IsInstanceOfType<NullReferenceException>(((AggregateException)log.Exception!).InnerExceptions.Single());
+                Assert.AreEqual(statusA.WorkspaceId, statusB.WorkspaceId, "The loser must return the winner's status.");
+                Assert.AreEqual(1, manager.ListWorkspaces().Count);
+                var log = logger.Entries.Single(e => e.Level == LogLevel.Error && e.Exception is AggregateException);
+                StringAssert.Contains(log.Message, "race-losing workspace");
+                Assert.IsInstanceOfType<NullReferenceException>(((AggregateException)log.Exception!).InnerExceptions.Single());
 
-        // Loser's slot was returned: cap 2 still admits another (distinct) session.
-        var third = await manager.LoadAsync(
-            _sampleSolutionPath,
-            new Dictionary<string, string> { ["Configuration"] = "Release" },
-            CancellationToken.None);
-        Assert.IsTrue(third.IsLoaded);
-        Assert.AreEqual(2, manager.ListWorkspaces().Count);
+                // Loser's slot was returned: cap 2 still admits another (distinct) session.
+                var third = await manager.LoadAsync(
+                    _sampleSolutionPath,
+                    new Dictionary<string, string> { ["Configuration"] = "Release" },
+                    CancellationToken.None);
+                Assert.IsTrue(third.IsLoaded);
+                Assert.AreEqual(2, manager.ListWorkspaces().Count);
+            },
+            manager.DisposeAsync);
     }
 
     [TestMethod]
@@ -453,51 +455,48 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
             held.SetResult();
             await unblock.Task.WaitAsync(ct);
         });
-        await using var manager = CreateManager(watcher, cap: 2, loader: loader);
+        var manager = CreateManager(watcher, cap: 2, loader: loader);
         var watchedIndex = (beforeEntry ? 0 : 2) + blockedCall;
         var waitIndex = 0;
         var expired = false;
-        try
-        {
-            await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunRegistrationRaceAsync(
-                loader,
-                ct =>
-                {
-                    var load = manager.LoadAsync(_sampleSolutionPath, ct);
-                    loads.Add(load);
-                    return load;
-                },
-                async (task, timeout) =>
-                {
-                    if (waitIndex++ != watchedIndex)
-                    {
-                        await task.WaitAsync(timeout);
-                        return;
-                    }
-
-                    var wait = task.WaitAsync(timeout, clock);
-                    await held.Task.WaitAsync(guard.Token);
-                    Assert.IsFalse(wait.IsCompleted, "The selected load must still be held when its observer expires.");
-                    clock.Advance(timeout);
-                    expired = true;
-                    await wait;
-                }));
-
-            Assert.IsTrue(expired, "The selected observer must be the source of the timeout.");
-            Assert.HasCount(beforeEntry && blockedCall == 0 ? 1 : 2, loads);
-            Assert.IsTrue(loads.All(load => load.IsCompleted), "An owned load survived the test timeout.");
-        }
-        finally
-        {
-            unblock.TrySetResult();
-            foreach (var release in loader.Release) release.TrySetResult();
-            await manager.DisposeAsync();
-            foreach (var load in loads)
+        await FixtureCleanupScope.RunAsync(
+            async () =>
             {
-                try { await load; }
-                catch (OperationCanceledException) when (load.IsCanceled) { }
-            }
-        }
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunRegistrationRaceAsync(
+                    loader,
+                    ct =>
+                    {
+                        var load = manager.LoadAsync(_sampleSolutionPath, ct);
+                        loads.Add(load);
+                        return load;
+                    },
+                    async (task, timeout) =>
+                    {
+                        if (waitIndex++ != watchedIndex)
+                        {
+                            await task.WaitAsync(timeout);
+                            return;
+                        }
+
+                        var wait = task.WaitAsync(timeout, clock);
+                        await held.Task.WaitAsync(guard.Token);
+                        Assert.IsFalse(wait.IsCompleted, "The selected load must still be held when its observer expires.");
+                        clock.Advance(timeout);
+                        expired = true;
+                        await wait;
+                    }));
+
+                Assert.IsTrue(expired, "The selected observer must be the source of the timeout.");
+                Assert.HasCount(beforeEntry && blockedCall == 0 ? 1 : 2, loads);
+                Assert.IsTrue(loads.All(load => load.IsCompleted), "An owned load survived the test timeout.");
+            },
+            CleanupFailureCollector.FromAction(() => unblock.TrySetResult()),
+            CleanupFailureCollector.FromAction(() =>
+            {
+                foreach (var release in loader.Release) release.TrySetResult();
+            }),
+            () => JoinRegistrationTasksAsync(loads, allowCancellation: true),
+            manager.DisposeAsync);
     }
 
     private static async Task<(WorkspaceStatusDto First, WorkspaceStatusDto Second)> RunRegistrationRaceAsync(
@@ -533,7 +532,6 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
     private static async Task RunOwnedRegistrationAsync(
         Func<CancellationToken, Action<Task>, Task> body,
         Action release,
-        Func<ValueTask>? shutdown = null,
         CancellationToken cancellationToken = default)
     {
         using var owner = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -551,21 +549,23 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
             },
             async () => await owner.CancelAsync(),
             CleanupFailureCollector.FromAction(release),
-            async () => { if (shutdown is not null) await shutdown(); },
-            async () =>
-            {
-                var joins = tasks.Select<Task, Func<ValueTask>>(task =>
-                    () => ObserveLoadAsync(task, owner.Token, primaryFailure)).ToArray();
-                await CleanupFailureCollector.RunAsync("Failed to join test-owned registration operations.", joins);
-            });
+            () => JoinRegistrationTasksAsync(tasks, owner.IsCancellationRequested, primaryFailure));
     }
 
-    private static async ValueTask ObserveLoadAsync(
-        Task? load, CancellationToken owner, Exception? alreadyObserved = null)
+    private static ValueTask JoinRegistrationTasksAsync(
+        IEnumerable<Task> tasks, bool allowCancellation, Exception? alreadyObserved = null)
     {
-        if (load is null) return;
-        try { await load; }
-        catch (OperationCanceledException) when (owner.IsCancellationRequested && load.IsCanceled) { }
+        var joins = tasks.Select<Task, Func<ValueTask>>(task =>
+            () => JoinRegistrationTaskAsync(task, allowCancellation, alreadyObserved)).ToArray();
+        return CleanupFailureCollector.RunAsync("Failed to join test-owned registration operations.", joins);
+    }
+
+    private static async ValueTask JoinRegistrationTaskAsync(
+        Task? task, bool allowCancellation, Exception? alreadyObserved = null)
+    {
+        if (task is null) return;
+        try { await task; }
+        catch (OperationCanceledException) when (allowCancellation && task.IsCanceled) { }
         catch (Exception failure) when (ReferenceEquals(failure, alreadyObserved)) { }
     }
 

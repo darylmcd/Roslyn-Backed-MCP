@@ -1,10 +1,13 @@
 using System.Text.Json;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis.MSBuild;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
@@ -126,35 +129,8 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
             var assetsPath = Path.Combine(objDir, "project.assets.json");
             await File.WriteAllTextAsync(assetsPath, "{\"version\":3,\"targets\":{}}", CancellationToken.None);
 
-            using var writerCts = new CancellationTokenSource();
-            var writerStop = TimeSpan.FromMilliseconds(800);
-            DateTime writerLastTouchUtc = DateTime.MinValue;
-            var writerTask = Task.Run(async () =>
-            {
-                var start = DateTime.UtcNow;
-                while (!writerCts.IsCancellationRequested && (DateTime.UtcNow - start) < writerStop)
-                {
-                    try
-                    {
-                        var now = DateTime.UtcNow;
-                        File.SetLastWriteTimeUtc(assetsPath, now);
-                        writerLastTouchUtc = now;
-                    }
-                    catch (IOException)
-                    {
-                        // Transient sharing violation on Windows — the probe itself also
-                        // tolerates these; loop and retry.
-                    }
-                    await Task.Delay(40, CancellationToken.None);
-                }
-            }, writerCts.Token);
-
-            var loadStartUtc = DateTime.UtcNow;
-            var status = await manager.LoadAsync(copiedSolutionPath, CancellationToken.None);
-            var loadCompletedUtc = DateTime.UtcNow;
-
-            writerCts.Cancel();
-            try { await writerTask; } catch (OperationCanceledException) { /* expected */ }
+            var (status, loadCompletedUtc, loadDuration, writerLastTouchUtc) =
+                await RunWithAssetWriterAsync(manager, copiedSolutionPath, assetsPath, TimeSpan.FromMilliseconds(800), probe: null);
 
             Assert.IsTrue(status.IsLoaded);
 
@@ -170,7 +146,7 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
 
             // Sanity: the load wasn't suspiciously fast. A load that returns before the
             // writer even starts would indicate the mtime probe never ran.
-            var loadDurationMs = (loadCompletedUtc - loadStartUtc).TotalMilliseconds;
+            var loadDurationMs = loadDuration.TotalMilliseconds;
             Assert.IsTrue(
                 loadDurationMs >= 500,
                 $"LoadAsync should have waited at least through part of the writer's 800 ms activity window. Duration: {loadDurationMs} ms.");
@@ -215,25 +191,8 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
             var assetsPath = Path.Combine(objDir, "project.assets.json");
             await File.WriteAllTextAsync(assetsPath, "{\"version\":3,\"targets\":{}}", CancellationToken.None);
 
-            using var writerCts = new CancellationTokenSource();
-            var writerStop = TimeSpan.FromSeconds(20);
-            var writerTask = Task.Run(async () =>
-            {
-                var start = DateTime.UtcNow;
-                while (!writerCts.IsCancellationRequested && (DateTime.UtcNow - start) < writerStop)
-                {
-                    try { File.SetLastWriteTimeUtc(assetsPath, DateTime.UtcNow); }
-                    catch (IOException) { /* tolerate */ }
-                    await Task.Delay(40, CancellationToken.None);
-                }
-            }, writerCts.Token);
-
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            var status = await manager.LoadAsync(copiedSolutionPath, CancellationToken.None);
-            stopwatch.Stop();
-
-            writerCts.Cancel();
-            try { await writerTask; } catch (OperationCanceledException) { /* expected */ }
+            var (status, _, loadDuration, _) =
+                await RunWithAssetWriterAsync(manager, copiedSolutionPath, assetsPath, TimeSpan.FromSeconds(20), probe: null);
 
             Assert.IsTrue(status.IsLoaded);
             // With the wait disabled, load cost should be dominated by MSBuild itself.
@@ -241,12 +200,144 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
             // 10s; a regression that ignores the flag would sit inside the wait loop
             // until the writer stops (~20s).
             Assert.IsTrue(
-                stopwatch.ElapsedMilliseconds < 10000,
-                $"With RestoreRaceWaitMs=0, LoadAsync must not block on the writer. Elapsed: {stopwatch.ElapsedMilliseconds} ms.");
+                loadDuration.TotalMilliseconds < 10000,
+                $"With RestoreRaceWaitMs=0, LoadAsync must not block on the writer. Elapsed: {loadDuration.TotalMilliseconds} ms.");
         }
         finally
         {
             DeleteDirectoryIfExists(copiedRoot);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(5000)]
+    [DataRow(0)]
+    public async Task LoadFailure_SettlesAssetWriterBeforeDirectoryCleanup(int restoreRaceWaitMs)
+    {
+        var copiedSolutionPath = CreateSampleSolutionCopy();
+        var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
+        try
+        {
+            ScrubObjDirectories(copiedRoot);
+            var objDir = Path.Combine(copiedRoot, "SampleLib", "obj");
+            Directory.CreateDirectory(objDir);
+            var assetsPath = Path.Combine(objDir, "project.assets.json");
+            await File.WriteAllTextAsync(assetsPath, "{\"version\":3,\"targets\":{}}");
+            using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var touched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var failure = new InvalidOperationException("Fence the real manager load after the fixture writer starts.");
+            var loader = new FailingAssetProbeLoader(touched.Task, failure, guard.Token);
+            await using var manager = CreateIsolatedManager(restoreRaceWaitMs, loader);
+            Task? writer = null;
+            var probe = new AssetWriterProbe(
+                task => writer = task,
+                async ct =>
+                {
+                    touched.SetResult();
+                    await release.Task.WaitAsync(ct);
+                    Assert.IsTrue(File.Exists(assetsPath), "The writer resumed after its fixture was deleted.");
+                });
+            await FixtureCleanupScope.RunAsync(
+                async () =>
+                {
+                    var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                        RunWithAssetWriterAsync(manager, copiedSolutionPath, assetsPath,
+                            restoreRaceWaitMs == 0 ? TimeSpan.FromSeconds(20) : TimeSpan.FromMilliseconds(800), probe));
+                    Assert.AreSame(failure, thrown);
+                    Assert.IsTrue(touched.Task.IsCompleted, "The writer must have performed an actual touch before load failure.");
+                    Assert.IsTrue(writer!.IsCompleted, "The asset writer survived load failure at fixture cleanup.");
+                    Assert.IsTrue(Directory.Exists(copiedRoot));
+                },
+                CleanupFailureCollector.FromAction(() => release.TrySetResult()),
+                async () =>
+                {
+                    if (writer is not null) await JoinAssetWriterAsync(writer);
+                });
+        }
+        finally
+        {
+            DeleteDirectoryIfExists(copiedRoot);
+        }
+    }
+
+    private static async Task<(WorkspaceStatusDto Status, DateTime LoadCompletedUtc, TimeSpan LoadDuration, DateTime LastTouchUtc)>
+        RunWithAssetWriterAsync(
+            WorkspaceManager manager,
+            string copiedSolutionPath,
+            string assetsPath,
+            TimeSpan writerStop,
+            AssetWriterProbe? probe)
+    {
+        using var writerCts = new CancellationTokenSource();
+        var writerLastTouchUtc = DateTime.MinValue;
+        Task? writerTask = null;
+        WorkspaceStatusDto? status = null;
+        DateTime loadCompletedUtc = default;
+        TimeSpan loadDuration = default;
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                writerTask = Task.Run(WriteAssetsAsync, writerCts.Token);
+                probe?.Observe(writerTask);
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                status = await manager.LoadAsync(copiedSolutionPath, CancellationToken.None);
+                loadCompletedUtc = DateTime.UtcNow;
+                loadDuration = stopwatch.Elapsed;
+            },
+            async () => await writerCts.CancelAsync(),
+            async () =>
+            {
+                if (writerTask is not null) await JoinAssetWriterAsync(writerTask);
+            });
+        return (status!, loadCompletedUtc, loadDuration, writerLastTouchUtc);
+
+        async Task WriteAssetsAsync()
+        {
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            while (!writerCts.IsCancellationRequested && elapsed.Elapsed < writerStop)
+            {
+                try
+                {
+                    var now = DateTime.UtcNow;
+                    File.SetLastWriteTimeUtc(assetsPath, now);
+                    writerLastTouchUtc = now;
+                }
+                catch (IOException)
+                {
+                    // A transient sharing violation while the workspace samples mtime is expected.
+                }
+
+                if (writerLastTouchUtc != DateTime.MinValue && probe is not null)
+                {
+                    await probe.HoldAfterTouch(writerCts.Token);
+                    return;
+                }
+                await Task.Delay(40, CancellationToken.None);
+            }
+        }
+    }
+
+    private static async ValueTask JoinAssetWriterAsync(Task writer)
+    {
+        try { await writer; }
+        catch (OperationCanceledException) when (writer.IsCanceled) { }
+    }
+
+    private sealed record AssetWriterProbe(Action<Task> Observe, Func<CancellationToken, Task> HoldAfterTouch);
+
+    private sealed class FailingAssetProbeLoader(Task touched, Exception failure, CancellationToken guard) : WorkspaceSessionLoader
+    {
+        public override async Task<(MSBuildWorkspace Workspace, AnalyzerReferenceIsolation.AnalyzerShadowLoaderLease Lease)> CreateAndOpenAsync(
+            string workspaceId,
+            string path,
+            IDictionary<string, string>? globalProperties,
+            WorkspaceDiagnosticsSink diagnostics,
+            ILogger logger,
+            CancellationToken ct)
+        {
+            await touched.WaitAsync(guard);
+            throw failure;
         }
     }
 
@@ -660,7 +751,7 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
         }
     }
 
-    private static WorkspaceManager CreateIsolatedManager(int restoreRaceWaitMs)
+    private static WorkspaceManager CreateIsolatedManager(int restoreRaceWaitMs, WorkspaceSessionLoader? loader = null)
     {
         return new WorkspaceManager(
             NullLogger<WorkspaceManager>.Instance,
@@ -670,7 +761,9 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
             {
                 MaxConcurrentWorkspaces = 4,
                 RestoreRaceWaitMs = restoreRaceWaitMs,
-            });
+            },
+            cacheStore: null,
+            sessionLoader: loader);
     }
 
     private static async Task RunRestoreAsync(DotnetCommandRunner commandRunner, string solutionPath, CancellationToken ct)
