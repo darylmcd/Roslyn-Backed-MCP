@@ -18,3 +18,7 @@
 ## Context
 
 - Independent of Linux exec image publication. Reuse existing fixture process ownership and cancellation helpers after verifying their current contracts.
+
+## Notes
+
+Cold plan at 2158520dcd0ce686b95ca104964d4f49bda546e8 parked before code. The callers finally delete their destinations, AssemblyCleanup deletes the testhost root, and TestTempRoot scavenging tracks only the testhost identity. An unbounded terminal wait after a failed kill can hang; timing out or faulting the observer leaves no existing owner that can retain both the native child and its destination. Reopen after an existing or separately approved ownership path can report/inhibit deletion in caller, assembly and stale-run cleanup until exact child exit and disposal, with deterministic kill, timeout and observer-fault controls. The test-only change is 5.x compatible.
