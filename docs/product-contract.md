@@ -195,7 +195,7 @@ The server is also distributed as a Claude Code plugin (`roslyn-mcp`) providing:
 
 - **MCP server**: a release-pinned `dnx Darylmcd.RoslynMcp@<version>` stdio launch declared in `.claude-plugin/mcp.json`, with `ROSLYNMCP_SANCTIONED_ROOTS="."` shipped as its filesystem boundary (no global `roslynmcp` shim required)
 - **32 bundled skills** across analysis, refactoring, search, testing, workspace/session, documentation, and release workflows
-- **Hooks** (`hooks/hooks.json`, PostToolUse only): a server-update notice after `server_info` and a reminder to run a compile check after structural `*_apply` calls. The hooks do not gate anything; preview-before-apply is enforced server-side, because every `*_apply` tool requires a valid, unexpired `previewToken` issued by the matching preview.
+- **Hooks** (`hooks/hooks.json`, PostToolUse only) provide a server-update notice after `server_info` and a non-blocking reminder to run `compile_check` or another verification tool once after the apply sequence. The reminder covers every tool in the server catalog whose name ends in `_apply`, plus `apply_composite`, under both standalone and plugin prefixes. The server validates the `previewToken` for tools that redeem one. `revert_last_apply` is an undo tool and takes no preview token.
 
 Skills compose multiple Roslyn MCP tools into guided workflows. They are not part of the MCP protocol surface — they are Claude Code-specific orchestration on top of the stable and experimental tool tiers documented above.
 
