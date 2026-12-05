@@ -35,7 +35,7 @@ Before running any Roslyn MCP tool call, resolve the server's tool prefix **once
 3. **Pin** the winning candidate's prefix and resolve **every** later bare tool name in this skill under **that one pinned prefix only**. Never re-resolve a later bare name by suffix across the whole surface: another MCP server may expose the same bare name (a Python/Jedi server has its own `find_references` and `get_symbol_outline`), and matching it would silently attribute another server's results to Roslyn.
 4. Bail — report the message below to the user and stop the skill — only if **no** candidate returns a Roslyn-shaped response, or the pinned server reports `connection.state` as anything other than `"ready"` (`initializing`, `degraded`, absent):
 
-   > **Roslyn MCP is not connected.** This skill requires an active Roslyn MCP server: some tool whose name **ends in** `server_info` must be callable, return a Roslyn-shaped response (`connection.state`, `catalogVersion`, `surface.*`), and report `connection.state: "ready"`. The prefix does not matter — your client assigns it from the registration path, so it may be `mcp__roslyn__…`, `mcp__plugin_roslyn-mcp_roslyn__…`, or anything else. Start the server (for example `dotnet tool run roslynmcp`, or ensure the plugin's stdio entry is active in your client config), then re-run this skill once the Roslyn `server_info` tool reports `connection.state: "ready"` under whichever prefix your tool surface exposes. See the [Connection-state signals reference](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/ai_docs/runtime.md#connection-state-signals) for the canonical probes (`server_info` / `server_heartbeat`).
+   > **Roslyn MCP is not connected.** This skill requires an active Roslyn MCP server: some tool whose name **ends in** `server_info` must be callable, return a Roslyn-shaped response (`connection.state`, `catalogVersion`, `surface.*`), and report `connection.state: "ready"`. The prefix does not matter — your client assigns it from the registration path, so it may be `mcp__roslyn__…`, `mcp__plugin_roslyn-mcp_roslyn__…`, or anything else. Start the server (for example `dotnet tool run roslynmcp`, or ensure the plugin's stdio entry is active in your client config), then re-run this skill once the Roslyn `server_info` tool reports `connection.state: "ready"` under whichever prefix your tool surface exposes. See the [Connection-state signals reference](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/ai_docs/runtime.md#connection-state-signals) for the canonical probes (`server_info` / `server_heartbeat`).
 
 5. Otherwise proceed with the rest of the workflow, issuing every tool call under the pinned prefix. The `server_info` call above also satisfies any server-version / capability-discovery needs — do not repeat it.
 
@@ -76,7 +76,7 @@ Execute each stage in order. Do not start stage N+1 until stage N validates clea
 - `clean` — proceed to the next stage.
 - `compile-error` / `analyzer-error` — stop. Surface `errorDiagnostics` to the user.
 - `test-failure` — stop. Surface `testRunResult.failures` to the user.
-- any other value (`test-zero-run`, `timeout`, and any verdict added since) — do **not** treat it as a pass. Follow the caller action in the canonical [`overallStatus` verdict table](https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/ai_docs/domains/tool-usage-guide.md#overallstatus-verdict-table), then stop the stage if it is not recoverable.
+- any other value (`test-zero-run`, `timeout`, and any verdict added since) — do **not** treat it as a pass. Follow the caller action in the canonical [`overallStatus` verdict table](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/ai_docs/domains/tool-usage-guide.md#overallstatus-verdict-table), then stop the stage if it is not recoverable.
 
 If validation fails after a successful apply, offer the user `revert_last_apply` to roll the stage back, then stop the skill.
 
@@ -121,7 +121,7 @@ For each stage, emit:
 - Scope: {files/types/diagnostic-id}
 - Preview: {files-touched}, {hunks}
 - Apply status: {applied | rolled_back | applied_with_errors}
-- Validation: {overallStatus verdict — see the canonical table at https://github.com/darylmcd/Roslyn-Backed-MCP/blob/main/ai_docs/domains/tool-usage-guide.md#overallstatus-verdict-table}
+- Validation: {overallStatus verdict — see the canonical table at https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/ai_docs/domains/tool-usage-guide.md#overallstatus-verdict-table}
 - Rollback events: {count, if any}
 ```
 

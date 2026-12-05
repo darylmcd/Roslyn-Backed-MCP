@@ -21,9 +21,9 @@
 | Evidence | Observation |
 |---|---|
 | PR1781 head | `f80a0d893dbe901c2937eb496e6d99e5786d928e`; fixture helpers and affected test class are byte-identical to base `e68c0e4819ef750c239b6b6d2bb1426af3be08ff`. This is not a base reproduction. |
-| Hosted failure | [Run38764978529](https://github.com/darylmcd/Roslyn-Backed-MCP/actions/runs/38764978529), Windows shard4: `CompilationCompleteness_PreservesFailuresAndScope` and `TestPhaseTimeout_AndCallerCancellationStillPropagates` timed out during `git add` fixture setup after30seconds; empty captured output. |
+| Hosted failure | [Run38764978529](https://github.com/sight-picture/Roslyn-Backed-MCP/actions/runs/38764978529), Windows shard4: `CompilationCompleteness_PreservesFailuresAndScope` and `TestPhaseTimeout_AndCallerCancellationStillPropagates` timed out during `git add` fixture setup after30seconds; empty captured output. |
 | Local gate | Same head passed full unsharded `just ci`:4143passed,0failed,19skipped; build, publish/hash and audit passed. Hosted failure remains unresolved. |
-| Base probe | [Run38768845490](https://github.com/darylmcd/Roslyn-Backed-MCP/actions/runs/38768845490) checks out exact base `e68c0e48`, reproduces Windows shard4, and records native Git start/exit lifetimes. Pending when filed. |
+| Base probe | [Run38768845490](https://github.com/sight-picture/Roslyn-Backed-MCP/actions/runs/38768845490) checks out exact base `e68c0e48`, reproduces Windows shard4, and records native Git start/exit lifetimes. Pending when filed. |
 
 ## Context
 

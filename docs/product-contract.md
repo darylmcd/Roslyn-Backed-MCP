@@ -199,7 +199,7 @@ The server is also distributed as a Claude Code plugin (`roslyn-mcp`) providing:
 
 Skills compose multiple Roslyn MCP tools into guided workflows. They are not part of the MCP protocol surface — they are Claude Code-specific orchestration on top of the stable and experimental tool tiers documented above.
 
-Install: `/plugin marketplace add darylmcd/Roslyn-Backed-MCP` then `/plugin install roslyn-mcp@roslyn-mcp-marketplace`
+Install: `/plugin marketplace add sight-picture/Roslyn-Backed-MCP` then `/plugin install roslyn-mcp@roslyn-mcp-marketplace`
 
 ## Agent Guidance
 

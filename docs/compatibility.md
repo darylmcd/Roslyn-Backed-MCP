@@ -72,4 +72,4 @@ After `workspace_load`, call `workspace_readiness_report` for onboarding/first-r
 
 ## Reporting compatibility findings
 
-If you successfully wire up a client not listed here, or find a real incompatibility, file via the [Surface-test finding](https://github.com/darylmcd/Roslyn-Backed-MCP/issues/new?template=mcp-server-surface-test-finding.yml) issue template (or a regular bug report).
+If you successfully wire up a client not listed here, or find a real incompatibility, file via the [Surface-test finding](https://github.com/sight-picture/Roslyn-Backed-MCP/issues/new?template=mcp-server-surface-test-finding.yml) issue template (or a regular bug report).

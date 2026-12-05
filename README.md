@@ -1,6 +1,6 @@
 # Roslyn-Backed MCP Server
 
-[![CI](https://github.com/darylmcd/Roslyn-Backed-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/darylmcd/Roslyn-Backed-MCP/actions/workflows/ci.yml)
+[![CI](https://github.com/sight-picture/Roslyn-Backed-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/sight-picture/Roslyn-Backed-MCP/actions/workflows/ci.yml)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-listed-blue)](https://registry.modelcontextprotocol.io/)
 
 Local-first MCP (Model Context Protocol) server for semantic C# analysis, navigation, validation, and refactoring on real `.sln` / `.slnx` / `.csproj` workspaces. It uses Roslyn and `MSBuildWorkspace`, runs over stdio, and does not require Visual Studio. Refactoring tools follow a preview → apply discipline: previews return short-lived tokens, so agents can dry-run multi-file edits before mutating the workspace. It ships as a .NET global tool, a Claude Code plugin, and a source-buildable stdio host.
@@ -45,7 +45,7 @@ Update later with `dotnet tool update -g Darylmcd.RoslynMcp`.
 ### Option C — Claude Code Plugin
 
 ```text
-/plugin marketplace add darylmcd/Roslyn-Backed-MCP
+/plugin marketplace add sight-picture/Roslyn-Backed-MCP
 /plugin install roslyn-mcp@roslyn-mcp-marketplace
 ```
 
@@ -87,6 +87,6 @@ Loading a solution or project executes MSBuild evaluation: only load repositorie
 
 ## Support
 
-- Bugs and feature requests: [GitHub Issues](https://github.com/darylmcd/Roslyn-Backed-MCP/issues)
+- Bugs and feature requests: [GitHub Issues](https://github.com/sight-picture/Roslyn-Backed-MCP/issues)
 - Contribution guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Security disclosures: [SECURITY.md](SECURITY.md)
