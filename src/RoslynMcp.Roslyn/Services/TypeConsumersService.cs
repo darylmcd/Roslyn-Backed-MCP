@@ -29,7 +29,7 @@ public sealed class TypeConsumersService : ITypeConsumersService
         _logger = logger;
     }
 
-    public async Task<IReadOnlyList<TypeConsumerFileRollupDto>> FindTypeConsumersAsync(
+    public async Task<(IReadOnlyList<TypeConsumerFileRollupDto> Items, int TotalCount)> FindTypeConsumersAsync(
         string workspaceId,
         string typeName,
         int limit,
@@ -56,7 +56,7 @@ public sealed class TypeConsumersService : ITypeConsumersService
         var refLocations = references.SelectMany(r => r.Locations).ToList();
         if (refLocations.Count == 0)
         {
-            return [];
+            return ([], 0);
         }
 
         // Group by file path first so we only fetch each document's syntax root once per file
@@ -90,11 +90,12 @@ public sealed class TypeConsumersService : ITypeConsumersService
                 Count: siteCount));
         }
 
-        return rollups
+        var items = rollups
             .OrderByDescending(r => r.Count)
             .ThenBy(r => r.FilePath, StringComparer.Ordinal)
             .Take(limit)
             .ToList();
+        return (items, rollups.Count);
     }
 
     /// <summary>

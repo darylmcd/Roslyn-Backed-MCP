@@ -97,7 +97,7 @@ public sealed class GeneratorProjectSymbolIdentityTests : IsolatedWorkspaceTestB
             "get_coupling_metrics must count GeneratorSymbolIdentityProbe as a consumer of " +
             "GeneratorSymbolIdentityTarget; Ca = 0 means the target symbol is foreign to the Solution.");
 
-        var consumers = await TypeConsumersService.FindTypeConsumersAsync(
+        var (consumers, _) = await TypeConsumersService.FindTypeConsumersAsync(
             workspace.WorkspaceId,
             "SampleLib.GeneratorSymbolIdentityTarget",
             50,
