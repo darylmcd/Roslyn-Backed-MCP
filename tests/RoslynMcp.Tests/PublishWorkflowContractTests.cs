@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace RoslynMcp.Tests;
 
 [TestClass]
@@ -129,6 +131,82 @@ public sealed class PublishWorkflowContractTests
         StringAssert.Contains(smokeStep, "--add-source nupkg");
         StringAssert.Contains(smokeStep, "$message.result.serverInfo.version");
     }
+
+    [TestMethod]
+    public void PublishWorkflow_RegistryPublisherInstallPinsLinuxReleaseAssets()
+    {
+        var workflow = ReadPublishWorkflow();
+        var install = GetStepBlock(workflow, "Install mcp-publisher");
+
+        Assert.IsFalse(install.Contains("releases/latest", StringComparison.Ordinal),
+            "The Registry installer must use a reviewed release tag.");
+        StringAssert.Matches(install, new Regex(@"(?m)^\s*publisher_tag=v[0-9]+\.[0-9]+\.[0-9]+$"));
+        StringAssert.Contains(install,
+            "https://github.com/modelcontextprotocol/registry/releases/download/$publisher_tag/$asset");
+
+        var amd64 = Regex.Match(install,
+            @"(?m)^\s*x86_64\)\n\s*asset=mcp-publisher_linux_amd64\.tar\.gz\n\s*expected_sha256=([0-9a-f]{64})$");
+        var arm64 = Regex.Match(install,
+            @"(?m)^\s*aarch64\)\n\s*asset=mcp-publisher_linux_arm64\.tar\.gz\n\s*expected_sha256=([0-9a-f]{64})$");
+        Assert.IsTrue(amd64.Success, "The Linux AMD64 archive must have a complete, checked-in SHA-256 pin.");
+        Assert.IsTrue(arm64.Success, "The Linux ARM64 archive must have a complete, checked-in SHA-256 pin.");
+        Assert.AreNotEqual(amd64.Groups[1].Value, arm64.Groups[1].Value,
+            "The two Linux archives must have their own digest pins.");
+    }
+
+    [TestMethod]
+    public void PublishWorkflow_RegistryPublisherIntegrityFailureStopsBeforeExtractionAndLogin()
+    {
+        var workflow = ReadPublishWorkflow();
+        var install = GetStepBlock(workflow, "Install mcp-publisher");
+        StringAssert.Contains(install, "\n        shell: bash\n");
+        const string downloadCommand = "curl --fail --silent --show-error --location --output \"$archive\"";
+        const string hashCommand = "actual_sha256=\"$(sha256sum < \"$archive\")\"";
+        const string mismatchCondition = "if [[ \"${actual_sha256%% *}\" != \"$expected_sha256\" ]]; then";
+        const string extractCommand = "tar --extract --gzip --file \"$archive\" -- mcp-publisher";
+        var download = install.IndexOf(downloadCommand, StringComparison.Ordinal);
+        var hash = install.IndexOf(hashCommand, StringComparison.Ordinal);
+        var mismatch = install.IndexOf(mismatchCondition, StringComparison.Ordinal);
+        var extract = install.IndexOf(extractCommand, StringComparison.Ordinal);
+        Assert.IsTrue(
+            download >= 0 && hash > download && mismatch > hash && extract > mismatch,
+            "The installer must finish the download and compare its SHA-256 before extracting the publisher.");
+        var endMismatch = install.IndexOf("\n          fi\n", mismatch, StringComparison.Ordinal);
+        Assert.IsTrue(endMismatch > mismatch && endMismatch < extract,
+            "Extraction must run after the complete mismatch condition.");
+        Assert.IsTrue(install[mismatch..endMismatch].EndsWith("\n            exit 1", StringComparison.Ordinal),
+            "A checksum mismatch must fail the install step.");
+        Assert.AreEqual(1, Regex.Matches(install, @"(?m)^\s*tar\s").Count,
+            "Only the checked extraction may invoke tar.");
+        Assert.IsFalse(Regex.IsMatch(install, @"\|\s*tar\b"),
+            "The installer must never stream an unchecked archive into tar.");
+
+        const string installName = "Install mcp-publisher";
+        const string loginName = "Authenticate to MCP Registry (GitHub OIDC)";
+        const string publishName = "Publish server to MCP Registry";
+        var login = GetStepBlock(workflow, loginName);
+        var publish = GetStepBlock(workflow, publishName);
+        StringAssert.Contains(login, "run: ./mcp-publisher login github-oidc");
+        StringAssert.Contains(publish, "./mcp-publisher publish");
+        var installStep = workflow.IndexOf($"      - name: {installName}\n", StringComparison.Ordinal);
+        var loginStep = workflow.IndexOf($"      - name: {loginName}\n", StringComparison.Ordinal);
+        var publishStep = workflow.IndexOf($"      - name: {publishName}\n", StringComparison.Ordinal);
+        Assert.IsTrue(installStep < loginStep && loginStep < publishStep,
+            "Successful install must precede Registry OIDC login and publication.");
+        foreach (var step in new[] { install, login, publish })
+        {
+            Assert.IsFalse(Regex.IsMatch(step, @"(?m)^        (?:if|continue-on-error):"),
+                "Registry install, login and publication must retain the default success conditions.");
+        }
+    }
+
+    private static string ReadPublishWorkflow()
+    {
+        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        var workflowPath = Path.Combine(repositoryRoot, ".github", "workflows", "publish-nuget.yml");
+        return File.ReadAllText(workflowPath).Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
 
     private static string GetStepBlock(string workflow, string stepName)
     {
