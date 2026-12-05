@@ -8,9 +8,7 @@ public sealed class PublishWorkflowContractTests
     [TestMethod]
     public void PublishWorkflow_UsesTypedDryRunTruthTable()
     {
-        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
-        var workflowPath = Path.Combine(repositoryRoot, ".github", "workflows", "publish-nuget.yml");
-        var workflow = File.ReadAllText(workflowPath).Replace("\r\n", "\n", StringComparison.Ordinal);
+        var workflow = ReadPublishWorkflow();
 
         StringAssert.Contains(workflow, "default: false\n        type: boolean");
         Assert.AreEqual(
@@ -41,9 +39,7 @@ public sealed class PublishWorkflowContractTests
     [TestMethod]
     public void PublishWorkflow_RegistryJobRunsOnTagReleaseOrOptedInDispatch()
     {
-        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
-        var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "publish-nuget.yml"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
+        var workflow = ReadPublishWorkflow();
 
         StringAssert.Contains(workflow, "      publish_registry:\n");
         StringAssert.Contains(workflow, "default: false\n        type: boolean\n\njobs:");
@@ -78,9 +74,7 @@ public sealed class PublishWorkflowContractTests
     [TestMethod]
     public void PublishWorkflow_ProvesReleaseEvidenceOnEveryTriggerBeforeBuildPackAndAuthentication()
     {
-        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
-        var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "publish-nuget.yml"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
+        var workflow = ReadPublishWorkflow();
         var publishJob = workflow[workflow.IndexOf("  publish:\n", StringComparison.Ordinal)..workflow.IndexOf("  publish-registry:\n", StringComparison.Ordinal)];
 
         // Evidence reads need these grants; the OIDC grant for trusted publishing is unchanged.
@@ -206,7 +200,6 @@ public sealed class PublishWorkflowContractTests
         var workflowPath = Path.Combine(repositoryRoot, ".github", "workflows", "publish-nuget.yml");
         return File.ReadAllText(workflowPath).Replace("\r\n", "\n", StringComparison.Ordinal);
     }
-
 
     private static string GetStepBlock(string workflow, string stepName)
     {
