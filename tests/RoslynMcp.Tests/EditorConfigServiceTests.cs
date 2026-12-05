@@ -1,9 +1,13 @@
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
@@ -325,10 +329,13 @@ public sealed class EditorConfigServiceTests : IsolatedWorkspaceTestBase
 
     public class ForwardingWorkspaceManagerProxy : System.Reflection.DispatchProxy
     {
-        public RoslynMcp.Roslyn.Contracts.IWorkspaceManager Target { get; set; } = null!;
+        public IWorkspaceManager Target { get; set; } = null!;
+        public Solution? Snapshot { get; set; }
 
         protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) =>
-            targetMethod!.Invoke(Target, args);
+            targetMethod!.Name == nameof(IWorkspaceManager.GetCurrentSolution) && Snapshot is not null
+                ? Snapshot
+                : targetMethod.Invoke(Target, args);
     }
 
     [TestMethod]
@@ -425,6 +432,183 @@ public sealed class EditorConfigServiceTests : IsolatedWorkspaceTestBase
             _ = write(transaction);
             throw new EditorConfigUnrecoveredWriteException(new IOException("simulated failed restoration"));
         }
+    }
+
+
+    [TestMethod]
+    public async Task GetOptions_EmptyDiskValues_OverrideSnapshotAndAddArbitraryKey()
+    {
+        await using var fixture = CreateIsolatedWorkspaceCopy();
+        var source = fixture.GetPath("SampleLib", "Dog.cs");
+        var config = fixture.GetPath("SampleLib", ".editorconfig");
+        const string contents = "[*.cs]\nindent_size = \nreader_probe =\n";
+        await File.WriteAllTextAsync(config, contents);
+        using var workspace = new AdhocWorkspace();
+        var service = CreateSnapshotEditorConfigService(workspace, source, config, "[*.cs]\nindent_size = 4\n");
+        var parsed = ParseOptions(contents, config, source);
+
+        var options = await service.GetOptionsAsync("snapshot", source, CancellationToken.None);
+
+        foreach (var key in new[] { "indent_size", "reader_probe" })
+        {
+            Assert.AreEqual("", parsed[key]);
+            var matching = options.Options.Where(option => option.Key == key).ToArray();
+            Assert.HasCount(1, matching, key);
+            Assert.AreEqual(parsed[key], matching[0].Value, key);
+            Assert.AreEqual("disk", matching[0].Source, key);
+        }
+    }
+
+    [TestMethod]
+    public async Task GetOptions_OnlyProbesRealBulkSeverityKeyInSnapshot()
+    {
+        await using var fixture = CreateIsolatedWorkspaceCopy();
+        var source = fixture.GetPath("SampleLib", "Dog.cs");
+        var config = fixture.GetPath("SampleLib", ".editorconfig");
+        const string arbitrary = "dotnet_diagnostic.severity";
+        const string bulk = "dotnet_analyzer_diagnostic.severity";
+        const string contents = $"[*.cs]\n{arbitrary} = error\n{bulk} = warning\n";
+        await File.WriteAllTextAsync(config, "[*.cs]\n");
+        using var workspace = new AdhocWorkspace();
+        var service = CreateSnapshotEditorConfigService(workspace, source, config, contents);
+        var before = await service.GetOptionsAsync("snapshot", source, CancellationToken.None);
+
+        await File.WriteAllTextAsync(config, $"[*.cs]\n{arbitrary} = error\n");
+        var after = await service.GetOptionsAsync("snapshot", source, CancellationToken.None);
+
+        var bulkOption = before.Options.Single(option => option.Key == bulk);
+        Assert.AreEqual("warning", bulkOption.Value);
+        Assert.AreEqual("editorconfig", bulkOption.Source);
+        Assert.IsFalse(before.Options.Any(option => option.Key == arbitrary));
+        var arbitraryOption = after.Options.Single(option => option.Key == arbitrary);
+        Assert.AreEqual("error", arbitraryOption.Value);
+        Assert.AreEqual("disk", arbitraryOption.Source);
+    }
+
+    [TestMethod]
+    public async Task GetAndSetOptions_MixedCaseDuplicates_KeepFirstDiskOccurrence()
+    {
+        await using var fixture = CreateIsolatedWorkspaceCopy();
+        var source = fixture.GetPath("SampleLib", "Dog.cs");
+        var config = fixture.GetPath("SampleLib", ".editorconfig");
+        await File.WriteAllTextAsync(config, "[*.cs]\nindent_size = 2\n");
+        var id = await fixture.LoadAsync();
+        var original = string.Join(Environment.NewLine,
+            "[*.cs]", "INDENT_Size = 4", "indent_size = 8", "Reader_Probe = first", "reader_probe = second", "");
+        await File.WriteAllTextAsync(config, original);
+        using var workspace = new AdhocWorkspace();
+        var service = CreateSnapshotEditorConfigService(workspace, source, config, "[*.cs]\nindent_size = 2\n");
+
+        var result = await service.GetOptionsAsync("snapshot", source, CancellationToken.None);
+        var known = result.Options.Single(option => string.Equals(option.Key, "indent_size", StringComparison.OrdinalIgnoreCase));
+        Assert.AreEqual("INDENT_Size", known.Key);
+        Assert.AreEqual("4", known.Value);
+        Assert.AreEqual("disk", known.Source);
+        var arbitrary = result.Options.Single(option => string.Equals(option.Key, "reader_probe", StringComparison.OrdinalIgnoreCase));
+        Assert.AreEqual("Reader_Probe", arbitrary.Key);
+        Assert.AreEqual("first", arbitrary.Value);
+        Assert.AreEqual("disk", arbitrary.Source);
+
+        await EditorConfigService.SetOptionAsync(id, source, "indent_size", "6", "set_editorconfig_option", CancellationToken.None);
+        CollectionAssert.AreEqual(
+            Encoding.UTF8.GetBytes(original.Replace("INDENT_Size = 4", "indent_size = 6", StringComparison.Ordinal)),
+            await File.ReadAllBytesAsync(config));
+    }
+
+    [TestMethod]
+    [DataRow("\u0085")]
+    [DataRow("\u2028")]
+    [DataRow("\u2029")]
+    public async Task GetOptions_UnicodeLogicalLines_MatchRoslynParser(string separator)
+    {
+        await using var fixture = CreateIsolatedWorkspaceCopy();
+        var source = fixture.GetPath("SampleLib", "Dog.cs");
+        var config = fixture.GetPath("SampleLib", ".editorconfig");
+        var contents = string.Join(separator, "[*.cs]", "reader_probe = expected", "[*.vb]", "foreign_probe = ignored", "");
+        await File.WriteAllTextAsync(config, contents);
+        var id = await fixture.LoadAsync();
+        var parsed = ParseOptions(contents, config, source);
+
+        var options = await EditorConfigService.GetOptionsAsync(id, source, CancellationToken.None);
+
+        Assert.AreEqual("expected", parsed["reader_probe"]);
+        Assert.IsFalse(parsed.ContainsKey("foreign_probe"));
+        var matches = options.Options.Where(option => option.Key == "reader_probe").ToArray();
+        Assert.HasCount(1, matches);
+        Assert.AreEqual(parsed["reader_probe"], matches[0].Value);
+        Assert.AreEqual("disk", matches[0].Source);
+        Assert.IsFalse(options.Options.Any(option => option.Key == "foreign_probe"));
+    }
+
+    [TestMethod]
+    [DataRow("\u0085")]
+    [DataRow("\u2028")]
+    [DataRow("\u2029")]
+    public async Task SetOptionAsync_UnicodeLogicalLines_ReplacesInPlaceAndPreservesBytes(string separator)
+    {
+        await using var fixture = CreateIsolatedWorkspaceCopy();
+        var source = fixture.GetPath("SampleLib", "Dog.cs");
+        var config = fixture.GetPath("SampleLib", ".editorconfig");
+        var original = string.Join(separator,
+            "[*.cs]", "# neighbor", "reader_probe = original", "other_probe = stable", "[*.vb]", "reader_probe = foreign", "");
+        await File.WriteAllTextAsync(config, original);
+        var id = await fixture.LoadAsync();
+        Assert.AreEqual("original", ParseOptions(original, config, source)["reader_probe"]);
+
+        await EditorConfigService.SetOptionAsync(id, source, "reader_probe", "updated", "set_editorconfig_option", CancellationToken.None);
+
+        var updated = await File.ReadAllBytesAsync(config);
+        var expected = original.Replace("reader_probe = original", "reader_probe = updated", StringComparison.Ordinal);
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(expected), updated);
+        Assert.AreEqual("updated", ParseOptions(Encoding.UTF8.GetString(updated), config, source)["reader_probe"]);
+        Assert.IsTrue(await UndoService.RevertAsync(id, CancellationToken.None));
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(original), await File.ReadAllBytesAsync(config));
+    }
+
+    [TestMethod]
+    [DataRow("\r")]
+    [DataRow("\n")]
+    [DataRow("\r\n")]
+    [DataRow("")]
+    public async Task SetOptionAsync_OrdinaryAndTerminalLines_PreserveExistingRendering(string separator)
+    {
+        await using var fixture = CreateIsolatedWorkspaceCopy();
+        var source = fixture.GetPath("SampleLib", "Dog.cs");
+        var config = fixture.GetPath("SampleLib", ".editorconfig");
+        var original = separator.Length == 0
+            ? ""
+            : string.Join(separator, "[*.cs]", "reader_probe = original", "", "");
+        await File.WriteAllTextAsync(config, original);
+        var id = await fixture.LoadAsync();
+
+        await EditorConfigService.SetOptionAsync(id, source, "reader_probe", "updated", "set_editorconfig_option", CancellationToken.None);
+
+        var expected = separator.Length == 0
+            ? string.Join(Environment.NewLine, "[*.{cs,csx,cake}]", "reader_probe = updated", "")
+            : string.Join(Environment.NewLine, "[*.cs]", "reader_probe = updated", "", "");
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(expected), await File.ReadAllBytesAsync(config));
+    }
+
+    private static IReadOnlyDictionary<string, string> ParseOptions(string contents, string config, string source)
+    {
+        var set = AnalyzerConfigSet.Create(ImmutableArray.Create(AnalyzerConfig.Parse(contents, config)), out var diagnostics);
+        var options = set.GetOptionsForSourcePath(source);
+        Assert.IsTrue(diagnostics.IsEmpty);
+        Assert.IsTrue(options.Diagnostics.IsEmpty);
+        return options.AnalyzerOptions;
+    }
+
+    private static EditorConfigService CreateSnapshotEditorConfigService(
+        AdhocWorkspace workspace, string source, string config, string contents)
+    {
+        var project = workspace.AddProject("EditorConfig snapshot", LanguageNames.CSharp);
+        var document = project.AddDocument(Path.GetFileName(source), SourceText.From("class Probe { }"), filePath: source);
+        var solution = document.Project.AddAnalyzerConfigDocument(Path.GetFileName(config), SourceText.From(contents), filePath: config).Project.Solution;
+        var proxy = DispatchProxy.Create<IWorkspaceManager, ForwardingWorkspaceManagerProxy>();
+        var forwarding = (ForwardingWorkspaceManagerProxy)(object)proxy;
+        forwarding.Target = WorkspaceManager;
+        forwarding.Snapshot = solution;
+        return new EditorConfigService(proxy);
     }
 
     [TestMethod]
